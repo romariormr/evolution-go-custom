@@ -55,10 +55,18 @@ type Service struct {
 	cache    sync.Map // instanceId -> *cachedRules
 	contacts sync.Map // instanceId|jid -> *contactState
 	pauseCfg pauseConfig
+	altJID   func(instanceId string, j types.JID) types.JID
 }
 
 func NewService(db *gorm.DB, sender Sender, agents AgentChecker, logger *logger_wrapper.LoggerManager) *Service {
 	return &Service{db: db, sender: sender, agents: agents, logger: logger, now: time.Now, pauseCfg: pauseConfigFromEnv()}
+}
+
+// SetJIDResolver liga a tradução telefone <-> LID do contato (store do
+// whatsmeow). Sem ela, uma pausa gravada pelo LID (envio pela API costuma
+// voltar com o chat em @lid) não é achada nem retomada pelo telefone.
+func (s *Service) SetJIDResolver(f func(instanceId string, j types.JID) types.JID) {
+	s.altJID = f
 }
 
 func (s *Service) logInfo(instanceId, format string, args ...interface{}) {
@@ -198,8 +206,8 @@ func pick(rules []*Rule, text string, now time.Time, lastSent func(ruleId string
 func (s *Service) lastSent(instanceId, jid string) func(string) (time.Time, bool) {
 	return func(ruleId string) (time.Time, bool) {
 		var c Cooldown
-		err := s.db.Where("instance_id = ? AND jid = ? AND rule_id = ?", instanceId, jid, ruleId).First(&c).Error
-		if err != nil {
+		res := s.db.Where("instance_id = ? AND jid = ? AND rule_id = ?", instanceId, jid, ruleId).Limit(1).Find(&c)
+		if res.Error != nil || res.RowsAffected == 0 {
 			return time.Time{}, false
 		}
 		return c.SentAt, true
@@ -229,7 +237,7 @@ func (s *Service) HandleIncoming(instance *instance_model.Instance, info types.M
 		return
 	}
 	// humano assumiu a conversa (celular/API) ou pausa manual
-	if s.isPaused(instance.Id, pauseKeys(info.Chat, info.SenderAlt)) {
+	if s.isPaused(instance.Id, s.contactKeys(instance.Id, info.Chat, info.SenderAlt)) {
 		return
 	}
 

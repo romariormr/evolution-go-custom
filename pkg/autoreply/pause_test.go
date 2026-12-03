@@ -31,6 +31,35 @@ func TestCanonUserAndPauseKeys(t *testing.T) {
 	}
 }
 
+// Pausa gravada pelo LID (envio pela API) tem que ser achada/retomada pelo
+// telefone digitado com ou sem o nono dígito, e vice-versa.
+func TestContactKeysResolvesLID(t *testing.T) {
+	pn := types.NewJID("558597731198", types.DefaultUserServer)
+	lid := types.NewJID("123456789012345", types.HiddenUserServer)
+	s := &Service{}
+	s.SetJIDResolver(func(_ string, j types.JID) types.JID {
+		switch j {
+		case pn:
+			return lid
+		case lid:
+			return pn
+		}
+		return types.EmptyJID
+	})
+	want := []string{"558597731198@s.whatsapp.net", "123456789012345@lid"}
+	for _, in := range []types.JID{pn, types.NewJID("5585997731198", types.DefaultUserServer)} {
+		if got := s.contactKeys("i", in); !reflect.DeepEqual(got, want) {
+			t.Errorf("%v -> %v want %v", in, got, want)
+		}
+	}
+	if got := s.contactKeys("i", lid); !reflect.DeepEqual(got, []string{"123456789012345@lid", "558597731198@s.whatsapp.net"}) {
+		t.Errorf("lid -> %v", got)
+	}
+	if got := (&Service{}).contactKeys("i", lid); !reflect.DeepEqual(got, []string{"123456789012345@lid"}) {
+		t.Errorf("sem resolvedor -> %v", got)
+	}
+}
+
 func TestParseContact(t *testing.T) {
 	for _, in := range []string{"5585997731198", "+5585997731198", "558597731198@s.whatsapp.net"} {
 		j, err := parseContact(in)

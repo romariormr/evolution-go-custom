@@ -7,7 +7,6 @@
 package restriction
 
 import (
-	"errors"
 	"net/http"
 	"time"
 
@@ -50,12 +49,12 @@ func (s *Service) OnEvent(instanceId string, active bool, enforcementType string
 // nem sempre manda o aviso de fim).
 func (s *Service) Get(instanceId string) (*Restriction, error) {
 	var r Restriction
-	err := s.db.Where("instance_id = ?", instanceId).First(&r).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return &Restriction{InstanceId: instanceId}, nil
+	res := s.db.Where("instance_id = ?", instanceId).Limit(1).Find(&r)
+	if res.Error != nil {
+		return nil, res.Error
 	}
-	if err != nil {
-		return nil, err
+	if res.RowsAffected == 0 {
+		return &Restriction{InstanceId: instanceId}, nil
 	}
 	r.Active = r.activeAt(s.now())
 	return &r, nil

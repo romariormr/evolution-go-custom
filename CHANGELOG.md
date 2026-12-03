@@ -1,5 +1,10 @@
 # Evolution GO - Changelog
 
+## v0.19.2
+
+- **Pausa da resposta automática com LID**: o envio por `/send/*` costuma voltar com o chat em `@lid`, e a pausa ficava gravada só pelo LID. Agora pausa, consulta e `/resume` usam as duas formas do contato (telefone e LID, pelo mapa do whatsmeow), então `resume` pelo número tira também a pausa gravada pelo LID.
+- Consultas sem resultado (pausa, cooldown, restriction) não aparecem mais como `record not found` no log.
+
 ## v0.19.1
 
 - **Swagger** (`/swagger/index.html`, botão "Swagger" do Manager): novos endpoints da resposta automática (`/instance/autoreply/{instanceId}/pauses`, `/pause`, `/resume`, tag "Auto Reply") e `GET /instance/restriction/{instanceId}`; a descrição geral explica a assinatura HMAC dos webhooks, o evento `AccountRestriction` e a pausa por humano.

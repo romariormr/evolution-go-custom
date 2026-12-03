@@ -97,6 +97,34 @@ func pauseKeys(jids ...types.JID) []string {
 	return out
 }
 
+// contactKeys = pauseKeys + a outra forma de cada endereço (LID do telefone /
+// telefone do LID), quando o resolvedor estiver ligado. Assim pausa, consulta
+// e retomada batem qualquer que seja a forma que chegou em cada ponto.
+func (s *Service) contactKeys(instanceId string, jids ...types.JID) []string {
+	all := append([]types.JID{}, jids...)
+	if s.altJID != nil {
+		for _, j := range jids {
+			if j.IsEmpty() || (j.Server != types.DefaultUserServer && j.Server != types.HiddenUserServer) {
+				continue
+			}
+			j = j.ToNonAD()
+			tries := []types.JID{j}
+			if j.Server == types.DefaultUserServer {
+				if c := canonUser(j.User); c != j.User {
+					tries = append(tries, types.NewJID(c, types.DefaultUserServer))
+				}
+			}
+			for _, t := range tries {
+				if a := s.altJID(instanceId, t); !a.IsEmpty() {
+					all = append(all, a)
+					break
+				}
+			}
+		}
+	}
+	return pauseKeys(all...)
+}
+
 // parseContact aceita número (só dígitos, com ou sem +) ou JID completo.
 func parseContact(s string) (types.JID, error) {
 	s = strings.TrimSpace(s)
@@ -127,7 +155,7 @@ func (s *Service) pause(instanceId string, keys []string, d time.Duration, reaso
 	until := now.Add(d)
 	for _, k := range keys {
 		var cur Pause
-		if err := s.db.Where("instance_id = ? AND jid = ?", instanceId, k).First(&cur).Error; err == nil && cur.Until.After(until) {
+		if res := s.db.Where("instance_id = ? AND jid = ?", instanceId, k).Limit(1).Find(&cur); res.Error == nil && res.RowsAffected > 0 && cur.Until.After(until) {
 			continue
 		}
 		p := Pause{InstanceId: instanceId, Jid: k, Until: until, Reason: reason, CreatedAt: now}
@@ -175,7 +203,7 @@ func (s *Service) OnMessage(instance *instance_model.Instance, evt *events.Messa
 	if !humanOutgoing(evt.Info, s.now()) || len(s.enabledRules(instance.Id)) == 0 {
 		return
 	}
-	keys := pauseKeys(evt.Info.Chat, evt.Info.RecipientAlt)
+	keys := s.contactKeys(instance.Id, evt.Info.Chat, evt.Info.RecipientAlt)
 	s.pause(instance.Id, keys, s.pauseCfg.human, PauseReasonPhone)
 	s.logInfo(instance.Id, "[AUTOREPLY] pausado para %s (resposta pelo celular)", strings.Join(keys, ","))
 }
@@ -185,7 +213,7 @@ func (s *Service) onAPISend(instanceId string, chat types.JID, isGroup bool) {
 	if isGroup || len(s.enabledRules(instanceId)) == 0 {
 		return
 	}
-	keys := pauseKeys(chat)
+	keys := s.contactKeys(instanceId, chat)
 	if len(keys) == 0 {
 		return
 	}
@@ -277,7 +305,7 @@ func (s *Service) PauseContact(instanceId, number string, minutes int) ([]string
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	keys := pauseKeys(j)
+	keys := s.contactKeys(instanceId, j)
 	if len(keys) == 0 {
 		return nil, time.Time{}, errors.New("só contatos (não grupos/canais)")
 	}
@@ -300,7 +328,7 @@ func (s *Service) ResumeContact(instanceId, number string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	keys := pauseKeys(j)
+	keys := s.contactKeys(instanceId, j)
 	if len(keys) == 0 {
 		return 0, errors.New("só contatos (não grupos/canais)")
 	}

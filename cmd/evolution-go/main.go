@@ -253,6 +253,23 @@ func setupRouter(db *gorm.DB, authDB *sql.DB, sqliteDB *sql.DB, config *config.C
 	scheduleService := schedule.NewService(db, sendMessageService, instanceRepository, loggerWrapper)
 	scheduleService.Start()
 	autoReplyService := autoreply.NewService(db, sendMessageService, chatwootService, loggerWrapper)
+	autoReplyService.SetJIDResolver(func(instanceId string, j types.JID) types.JID {
+		c := clientPointer[instanceId]
+		if c == nil || c.Store == nil || c.Store.LIDs == nil {
+			return types.EmptyJID
+		}
+		var alt types.JID
+		var err error
+		if j.Server == types.HiddenUserServer {
+			alt, err = c.Store.LIDs.GetPNForLID(context.Background(), j)
+		} else {
+			alt, err = c.Store.LIDs.GetLIDForPN(context.Background(), j)
+		}
+		if err != nil {
+			return types.EmptyJID
+		}
+		return alt
+	})
 	autoReplyService.StartCleanup()
 	whatsmeow_service.RegisterIncomingMessageHook(autoReplyService.HandleIncoming)
 	whatsmeow_service.RegisterMessageHook(autoReplyService.OnMessage) // pausa quando o humano responde pelo celular
