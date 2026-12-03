@@ -1,5 +1,10 @@
 # Evolution GO - Changelog
 
+## v0.19.1
+
+- **Swagger** (`/swagger/index.html`, botão "Swagger" do Manager): novos endpoints da resposta automática (`/instance/autoreply/{instanceId}/pauses`, `/pause`, `/resume`, tag "Auto Reply") e `GET /instance/restriction/{instanceId}`; a descrição geral explica a assinatura HMAC dos webhooks, o evento `AccountRestriction` e a pausa por humano.
+- `GET /instance/restriction` sem aviso gravado não devolve mais `updatedAt: 0001-01-01`.
+
 ## v0.19.0
 
 ### Resposta automática: pausa quando um humano responde

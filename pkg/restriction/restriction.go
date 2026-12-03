@@ -23,7 +23,7 @@ type Restriction struct {
 	Active          bool       `json:"active"`
 	EnforcementType string     `json:"enforcementType,omitempty"`
 	EndsAt          *time.Time `json:"endsAt,omitempty"`
-	UpdatedAt       time.Time  `json:"updatedAt"`
+	UpdatedAt       time.Time  `json:"updatedAt,omitzero"`
 }
 
 func (Restriction) TableName() string { return "instance_restrictions" }
@@ -66,6 +66,15 @@ func (r *Restriction) activeAt(now time.Time) bool {
 }
 
 // Handler GET /instance/restriction/:instanceId (apikey da instância).
+// @Summary Restrição da conta (limite de conversas novas)
+// @Description Último aviso de restrição recebido do WhatsApp ("reachout timelock": a conta fica impedida de abrir conversas novas por um tempo). O mesmo aviso chega como webhook AccountRestriction (grupo de eventos CONNECTION). O WhatsApp só avisa, não há consulta na hora: sem aviso gravado, active=false. Restrição com endsAt já passado volta como active=false.
+// @Tags Instance
+// @Produce json
+// @Param apikey header string true "Token da instância"
+// @Param instanceId path string true "ID da instância"
+// @Success 200 {object} gin.H "{\"restriction\":{\"instanceId\":\"...\",\"active\":true,\"enforcementType\":\"...\",\"endsAt\":\"2026-12-04T15:00:00Z\"}}"
+// @Failure 403 {object} gin.H "instanceId de outra instância"
+// @Router /instance/restriction/{instanceId} [get]
 func (s *Service) Handler(c *gin.Context) {
 	instanceId := c.Param("instanceId")
 	v, ok := c.Get("instance")

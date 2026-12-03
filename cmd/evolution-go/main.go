@@ -555,6 +555,12 @@ func initPostgresAuthDB(config *config.Config) (*sql.DB, error) {
 // @title Evolution GO
 // @version 1.0
 // @description Evolution GO - whatsmeow
+// @description
+// @description **Webhooks assinados (HMAC).** Com `WEBHOOK_HMAC_SECRET` definido no servidor, toda entrega de webhook (inclusive reenvio e teste) leva os headers `X-Webhook-Timestamp` (Unix, segundos) e `X-Webhook-Signature: sha256=<hex>`, onde a assinatura é `HMAC-SHA256(segredo, timestamp + "." + corpo cru)`. Para conferir: recalcule sobre o corpo exatamente como chegou, compare em tempo constante e recuse timestamp com mais de 5 minutos. Sem o env, nada muda.
+// @description
+// @description **Aviso de restrição da conta.** Quando o WhatsApp limita a abertura de conversas novas, chega o webhook `AccountRestriction` (grupo de eventos `CONNECTION`) com `data: {active, enforcementType, endsAt, endsAtUnix}`; o estado fica em `GET /instance/restriction/{instanceId}`.
+// @description
+// @description **Resposta automática pausada por humano.** Quando alguém responde o contato pelo celular/WhatsApp Web ou por `/send/*`, a resposta automática fica calada para aquele contato por `AUTOREPLY_HUMAN_PAUSE_MINUTES` (padrão 60; `0` desliga). Ver a tag Auto Reply.
 func main() {
 	flag.Parse()
 	if *devMode {

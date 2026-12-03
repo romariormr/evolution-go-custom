@@ -2,6 +2,15 @@ definitions:
   gin.H:
     additionalProperties: {}
     type: object
+  github_com_EvolutionAPI_evolution-go_pkg_autoreply.PauseRequest:
+    properties:
+      minutes:
+        example: 120
+        type: integer
+      number:
+        example: '5511999999999'
+        type: string
+    type: object
   github_com_EvolutionAPI_evolution-go_pkg_call_service.RejectCallStruct:
     properties:
       callCreator:
@@ -6603,7 +6612,7 @@ definitions:
     type: object
 info:
   contact: {}
-  description: Evolution GO - whatsmeow
+  description: "Evolution GO - whatsmeow\n\n**Webhooks assinados (HMAC).** Com `WEBHOOK_HMAC_SECRET` definido no servidor, toda entrega de webhook (inclusive reenvio e teste) leva os headers `X-Webhook-Timestamp` (Unix, segundos) e `X-Webhook-Signature: sha256=<hex>`, onde a assinatura é `HMAC-SHA256(segredo, timestamp + \".\" + corpo cru)`. Para conferir: recalcule sobre o corpo exatamente como chegou, compare em tempo constante e recuse timestamp com mais de 5 minutos. Sem o env, nada muda.\n\n**Aviso de restrição da conta.** Quando o WhatsApp limita a abertura de conversas novas, chega o webhook `AccountRestriction` (grupo de eventos `CONNECTION`) com `data: {active, enforcementType, endsAt, endsAtUnix}`; o estado fica em `GET /instance/restriction/{instanceId}`.\n\n**Resposta automática pausada por humano.** Quando alguém responde o contato pelo celular/WhatsApp Web ou por `/send/*`, a resposta automática fica calada para aquele contato por `AUTOREPLY_HUMAN_PAUSE_MINUTES` (padrão 60; `0` desliga). Ver a tag Auto Reply."
   title: Evolution GO
   version: "1.0"
 paths:
@@ -7329,6 +7338,92 @@ paths:
       summary: Get all instances
       tags:
       - Instance
+  /instance/autoreply/{instanceId}/pause:
+    post:
+      consumes:
+      - application/json
+      description: Cala a resposta automática para o contato por "minutes" (0/ausente = padrão AUTOREPLY_HUMAN_PAUSE_MINUTES ou 60; máx. 1 ano). Nunca encurta uma pausa maior já existente. Número com ou sem o nono dígito dá no mesmo; aceita JID (inclusive @lid).
+      parameters:
+      - &id001
+        description: Token da instância
+        in: header
+        name: apikey
+        required: true
+        type: string
+      - &id002
+        description: ID da instância
+        in: path
+        name: instanceId
+        required: true
+        type: string
+      - description: Contato e duração
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_EvolutionAPI_evolution-go_pkg_autoreply.PauseRequest'
+      produces:
+      - application/json
+      responses:
+        '200':
+          description: '{"paused":["551199999999@s.whatsapp.net"],"until":"..."}'
+          schema:
+            $ref: '#/definitions/gin.H'
+        '400':
+          description: number inválido
+          schema:
+            $ref: '#/definitions/gin.H'
+      summary: Pausar a resposta automática para um contato
+      tags:
+      - Auto Reply
+  /instance/autoreply/{instanceId}/pauses:
+    get:
+      description: 'Contatos em que a resposta automática está calada agora. A pausa nasce sozinha quando alguém responde o contato pelo celular/WhatsApp Web ou por /send/* (AUTOREPLY_HUMAN_PAUSE_MINUTES, padrão 60; AUTOREPLY_PAUSE_ON_API=false faz só o celular contar) ou manualmente por /pause. reason: phone | api | manual.'
+      parameters:
+      - *id001
+      - *id002
+      produces:
+      - application/json
+      responses:
+        '200':
+          description: '{"pauses":[{"jid":"551199999999@s.whatsapp.net","until":"...","reason":"phone"}]}'
+          schema:
+            $ref: '#/definitions/gin.H'
+        '403':
+          description: instanceId de outra instância
+          schema:
+            $ref: '#/definitions/gin.H'
+      summary: Listar pausas da resposta automática
+      tags:
+      - Auto Reply
+  /instance/autoreply/{instanceId}/resume:
+    post:
+      consumes:
+      - application/json
+      description: Remove a pausa do contato (todas as formas do número/JID informado). resumed = quantas pausas foram apagadas.
+      parameters:
+      - *id001
+      - *id002
+      - description: Contato (minutes é ignorado)
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_EvolutionAPI_evolution-go_pkg_autoreply.PauseRequest'
+      produces:
+      - application/json
+      responses:
+        '200':
+          description: '{"resumed":1}'
+          schema:
+            $ref: '#/definitions/gin.H'
+        '400':
+          description: number inválido
+          schema:
+            $ref: '#/definitions/gin.H'
+      summary: Retomar a resposta automática para um contato
+      tags:
+      - Auto Reply
   /instance/connect:
     post:
       consumes:
@@ -7650,6 +7745,34 @@ paths:
           schema:
             $ref: '#/definitions/gin.H'
       summary: Reconnect to instance
+      tags:
+      - Instance
+  /instance/restriction/{instanceId}:
+    get:
+      description: 'Último aviso de restrição recebido do WhatsApp ("reachout timelock": a conta fica impedida de abrir conversas novas por um tempo). O mesmo aviso chega como webhook AccountRestriction (grupo de eventos CONNECTION). O WhatsApp só avisa, não há consulta na hora: sem aviso gravado, active=false. Restrição com endsAt já passado volta como active=false.'
+      parameters:
+      - description: Token da instância
+        in: header
+        name: apikey
+        required: true
+        type: string
+      - description: ID da instância
+        in: path
+        name: instanceId
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        '200':
+          description: '{"restriction":{"instanceId":"...","active":true,"enforcementType":"...","endsAt":"2026-12-04T15:00:00Z"}}'
+          schema:
+            $ref: '#/definitions/gin.H'
+        '403':
+          description: instanceId de outra instância
+          schema:
+            $ref: '#/definitions/gin.H'
+      summary: Restrição da conta (limite de conversas novas)
       tags:
       - Instance
   /instance/status:

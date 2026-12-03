@@ -308,12 +308,23 @@ func (s *Service) ResumeContact(instanceId, number string) (int64, error) {
 	return res.RowsAffected, res.Error
 }
 
-type pauseRequest struct {
-	Number  string `json:"number"`
-	Minutes int    `json:"minutes"`
+// PauseRequest é o corpo de pause/resume. number: telefone (só dígitos, com
+// ou sem o nono dígito) ou JID. minutes (só no pause): 0 = padrão.
+type PauseRequest struct {
+	Number  string `json:"number" example:"5511999999999"`
+	Minutes int    `json:"minutes" example:"120"`
 }
 
 // ListPauses GET /instance/autoreply/:instanceId/pauses
+// @Summary Listar pausas da resposta automática
+// @Description Contatos em que a resposta automática está calada agora. A pausa nasce sozinha quando alguém responde o contato pelo celular/WhatsApp Web ou por /send/* (AUTOREPLY_HUMAN_PAUSE_MINUTES, padrão 60; AUTOREPLY_PAUSE_ON_API=false faz só o celular contar) ou manualmente por /pause. reason: phone | api | manual.
+// @Tags Auto Reply
+// @Produce json
+// @Param apikey header string true "Token da instância"
+// @Param instanceId path string true "ID da instância"
+// @Success 200 {object} gin.H "{\"pauses\":[{\"jid\":\"551199999999@s.whatsapp.net\",\"until\":\"...\",\"reason\":\"phone\"}]}"
+// @Failure 403 {object} gin.H "instanceId de outra instância"
+// @Router /instance/autoreply/{instanceId}/pauses [get]
 func (h *Handler) ListPauses(c *gin.Context) {
 	instanceId := c.Param("instanceId")
 	if !sameInstance(c, instanceId) {
@@ -328,12 +339,23 @@ func (h *Handler) ListPauses(c *gin.Context) {
 }
 
 // Pause POST /instance/autoreply/:instanceId/pause {"number","minutes"}
+// @Summary Pausar a resposta automática para um contato
+// @Description Cala a resposta automática para o contato por "minutes" (0/ausente = padrão AUTOREPLY_HUMAN_PAUSE_MINUTES ou 60; máx. 1 ano). Nunca encurta uma pausa maior já existente. Número com ou sem o nono dígito dá no mesmo; aceita JID (inclusive @lid).
+// @Tags Auto Reply
+// @Accept json
+// @Produce json
+// @Param apikey header string true "Token da instância"
+// @Param instanceId path string true "ID da instância"
+// @Param body body autoreply.PauseRequest true "Contato e duração"
+// @Success 200 {object} gin.H "{\"paused\":[\"551199999999@s.whatsapp.net\"],\"until\":\"...\"}"
+// @Failure 400 {object} gin.H "number inválido"
+// @Router /instance/autoreply/{instanceId}/pause [post]
 func (h *Handler) Pause(c *gin.Context) {
 	instanceId := c.Param("instanceId")
 	if !sameInstance(c, instanceId) {
 		return
 	}
-	var req pauseRequest
+	var req PauseRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -347,12 +369,23 @@ func (h *Handler) Pause(c *gin.Context) {
 }
 
 // Resume POST /instance/autoreply/:instanceId/resume {"number"}
+// @Summary Retomar a resposta automática para um contato
+// @Description Remove a pausa do contato (todas as formas do número/JID informado). resumed = quantas pausas foram apagadas.
+// @Tags Auto Reply
+// @Accept json
+// @Produce json
+// @Param apikey header string true "Token da instância"
+// @Param instanceId path string true "ID da instância"
+// @Param body body autoreply.PauseRequest true "Contato (minutes é ignorado)"
+// @Success 200 {object} gin.H "{\"resumed\":1}"
+// @Failure 400 {object} gin.H "number inválido"
+// @Router /instance/autoreply/{instanceId}/resume [post]
 func (h *Handler) Resume(c *gin.Context) {
 	instanceId := c.Param("instanceId")
 	if !sameInstance(c, instanceId) {
 		return
 	}
-	var req pauseRequest
+	var req PauseRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
