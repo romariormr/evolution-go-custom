@@ -2,11 +2,16 @@ package webhook_producer
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +36,9 @@ type WebhookProducer struct {
 	httpClient    *http.Client
 	store         DeliveryStore
 	logMode       string
+	// secret de WEBHOOK_HMAC_SECRET: com valor, toda entrega leva
+	// X-Webhook-Timestamp e X-Webhook-Signature (ver signBody).
+	secret []byte
 }
 
 func NewWebhookProducer(
@@ -65,6 +73,9 @@ func NewWebhookProducerWithDeliveries(
 		httpClient:    safefetch.NewClient("WEBHOOK", requestTimeout),
 		store:         store,
 		logMode:       logMode,
+	}
+	if sec := strings.TrimSpace(os.Getenv("WEBHOOK_HMAC_SECRET")); sec != "" {
+		p.secret = []byte(sec)
 	}
 	return p
 }
@@ -185,6 +196,11 @@ func (p *WebhookProducer) send(url string, body []byte) attemptResult {
 		return attemptResult{err: err, latency: time.Since(start)}
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if len(p.secret) > 0 {
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		req.Header.Set("X-Webhook-Timestamp", ts)
+		req.Header.Set("X-Webhook-Signature", "sha256="+signBody(p.secret, ts, body))
+	}
 
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
@@ -201,6 +217,18 @@ func (p *WebhookProducer) send(url string, body []byte) attemptResult {
 		return attemptResult{err: errors.New("received non-2xx response: " + resp.Status), status: resp.StatusCode, body: responseBody, latency: lat}
 	}
 	return attemptResult{status: resp.StatusCode, body: responseBody, latency: lat}
+}
+
+// signBody devolve hex(HMAC-SHA256(secret, timestamp + "." + body)).
+// O destino confere recalculando com o mesmo segredo sobre o corpo CRU
+// recebido e rejeita timestamps velhos (ex.: > 5 min) para barrar replay.
+// O timestamp entra na assinatura, então não dá para trocá-lo sem invalidar.
+func signBody(secret []byte, timestamp string, body []byte) string {
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(timestamp))
+	mac.Write([]byte("."))
+	mac.Write(body)
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // ── API do log de entregas (usada pelos handlers da instância) ─────────────

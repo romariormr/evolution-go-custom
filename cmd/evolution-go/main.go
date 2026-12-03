@@ -69,6 +69,7 @@ import (
 	newsletter_handler "github.com/EvolutionAPI/evolution-go/pkg/newsletter/handler"
 	newsletter_service "github.com/EvolutionAPI/evolution-go/pkg/newsletter/service"
 	poll_handler "github.com/EvolutionAPI/evolution-go/pkg/poll/handler"
+	"github.com/EvolutionAPI/evolution-go/pkg/restriction"
 	routes "github.com/EvolutionAPI/evolution-go/pkg/routes"
 	"github.com/EvolutionAPI/evolution-go/pkg/schedule"
 	send_handler "github.com/EvolutionAPI/evolution-go/pkg/sendMessage/handler"
@@ -254,6 +255,9 @@ func setupRouter(db *gorm.DB, authDB *sql.DB, sqliteDB *sql.DB, config *config.C
 	autoReplyService := autoreply.NewService(db, sendMessageService, chatwootService, loggerWrapper)
 	autoReplyService.StartCleanup()
 	whatsmeow_service.RegisterIncomingMessageHook(autoReplyService.HandleIncoming)
+	whatsmeow_service.RegisterMessageHook(autoReplyService.OnMessage) // pausa quando o humano responde pelo celular
+	restrictionService := restriction.NewService(db)
+	whatsmeow_service.RegisterRestrictionHook(restrictionService.OnEvent)
 	campaignService := campaign.NewService(db, sendMessageService, instanceRepository, loggerWrapper)
 	campaignService.StartWorker()
 	whatsmeow_service.RegisterIncomingMessageHook(campaignService.HandleIncoming)
@@ -354,6 +358,7 @@ func setupRouter(db *gorm.DB, authDB *sql.DB, sqliteDB *sql.DB, config *config.C
 		WithAutoReply(autoreply.NewHandler(autoReplyService)).
 		WithCampaign(campaign.NewHandler(campaignService)).
 		WithHistory(history.NewHandler(historyService)).
+		WithRestriction(restrictionService.Handler).
 		AssignRoutes(r)
 
 	// Webhook do Chatwoot (resposta do agente -> WhatsApp). O Chatwoot não manda
@@ -477,6 +482,8 @@ func migrate(db *gorm.DB) {
 		&schedule.ScheduledMessage{},
 		&autoreply.Rule{},
 		&autoreply.Cooldown{},
+		&autoreply.Pause{},
+		&restriction.Restriction{},
 		&campaign.Campaign{},
 		&campaign.Recipient{},
 		&campaign.OptOut{},

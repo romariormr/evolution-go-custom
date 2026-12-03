@@ -54,10 +54,11 @@ type Service struct {
 	now      func() time.Time
 	cache    sync.Map // instanceId -> *cachedRules
 	contacts sync.Map // instanceId|jid -> *contactState
+	pauseCfg pauseConfig
 }
 
 func NewService(db *gorm.DB, sender Sender, agents AgentChecker, logger *logger_wrapper.LoggerManager) *Service {
-	return &Service{db: db, sender: sender, agents: agents, logger: logger, now: time.Now}
+	return &Service{db: db, sender: sender, agents: agents, logger: logger, now: time.Now, pauseCfg: pauseConfigFromEnv()}
 }
 
 func (s *Service) logInfo(instanceId, format string, args ...interface{}) {
@@ -225,6 +226,10 @@ func (s *Service) HandleIncoming(instance *instance_model.Instance, info types.M
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if now.Sub(st.lastReply) < minGapPerContact {
+		return
+	}
+	// humano assumiu a conversa (celular/API) ou pausa manual
+	if s.isPaused(instance.Id, pauseKeys(info.Chat, info.SenderAlt)) {
 		return
 	}
 

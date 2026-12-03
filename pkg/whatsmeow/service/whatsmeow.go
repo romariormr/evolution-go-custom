@@ -150,6 +150,27 @@ func dispatchReceiptHooks(instance *instance_model.Instance, evt *events.Receipt
 	}
 }
 
+// RestrictionHook recebe o aviso de restrição da conta (WhatsApp limitou a
+// abertura de conversas novas: "reachout timelock"). endsAt zero = sem data.
+type RestrictionHook func(instanceId string, active bool, enforcementType string, endsAt time.Time)
+
+var restrictionHooks []RestrictionHook
+
+func RegisterRestrictionHook(h RestrictionHook) {
+	incomingHooksMu.Lock()
+	restrictionHooks = append(restrictionHooks, h)
+	incomingHooksMu.Unlock()
+}
+
+func dispatchRestrictionHooks(instanceId string, active bool, enforcementType string, endsAt time.Time) {
+	incomingHooksMu.RLock()
+	hooks := restrictionHooks
+	incomingHooksMu.RUnlock()
+	for _, h := range hooks {
+		go h(instanceId, active, enforcementType, endsAt)
+	}
+}
+
 func dispatchIncomingHooks(instance *instance_model.Instance, info types.MessageInfo, text string) {
 	incomingHooksMu.RLock()
 	hooks := incomingHooks
@@ -1240,6 +1261,25 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
 		dataMap["expire"] = evt.Expire
 
 		postMap["data"] = dataMap
+	case *events.NotifyAccountReachoutTimelock:
+		// Restrição de conta ("shadow-ban"): o WhatsApp limitou a abertura de
+		// conversas novas. Vira webhook AccountRestriction (grupo CONNECTION) e
+		// fica consultável em GET /instance/restriction/:instanceId.
+		endsAt := evt.TimeEnforcementEnds.Time
+		mycli.loggerWrapper.GetLogger(mycli.userID).LogWarn("[%s] Account restriction: active=%v type=%s ends=%v", mycli.userID, evt.IsActive, evt.EnforcementType, endsAt)
+		dispatchRestrictionHooks(mycli.userID, evt.IsActive, evt.EnforcementType, endsAt)
+		doWebhook = true
+		postMap["event"] = "AccountRestriction"
+		data := map[string]interface{}{
+			"active":          evt.IsActive,
+			"enforcementType": evt.EnforcementType,
+			"endsAt":          nil,
+		}
+		if !endsAt.IsZero() {
+			data["endsAt"] = endsAt.UTC().Format(time.RFC3339)
+			data["endsAtUnix"] = endsAt.Unix()
+		}
+		postMap["data"] = data
 	case *events.Message:
 		doWebhook = true
 		postMap["event"] = "Message"
@@ -2486,7 +2526,7 @@ func (w *whatsmeowService) CallWebhook(instance *instance_model.Instance, queueN
 			w.loggerWrapper.GetLogger(instance.Id).LogInfo("[%s] Event received of type %s", instance.Id, eventType)
 			w.sendToQueueOrWebhook(instance, queueName, jsonData)
 		}
-	case "Connected", "PairSuccess", "TemporaryBan", "LoggedOut", "ConnectFailure", "Disconnected":
+	case "Connected", "PairSuccess", "TemporaryBan", "LoggedOut", "ConnectFailure", "Disconnected", "AccountRestriction":
 		if contains(subscriptions, "CONNECTION") {
 			w.loggerWrapper.GetLogger(instance.Id).LogInfo("[%s] Event received of type %s", instance.Id, eventType)
 			w.sendToQueueOrWebhook(instance, queueName, jsonData)
@@ -2803,7 +2843,7 @@ func (w *whatsmeowService) SendToGlobalQueues(eventType string, payload []byte, 
 				globalEventType = "CHAT_PRESENCE"
 			case "CallOffer", "CallAccept", "CallTerminate", "CallOfferNotice", "CallRelayLatency":
 				globalEventType = "CALL"
-			case "Connected", "PairSuccess", "TemporaryBan", "LoggedOut", "ConnectFailure", "Disconnected":
+			case "Connected", "PairSuccess", "TemporaryBan", "LoggedOut", "ConnectFailure", "Disconnected", "AccountRestriction":
 				globalEventType = "CONNECTION"
 			case "LabelEdit", "LabelAssociationChat", "LabelAssociationMessage":
 				globalEventType = "LABEL"
@@ -2861,7 +2901,7 @@ func (w *whatsmeowService) SendToGlobalQueues(eventType string, payload []byte, 
 			globalEventType = "CHAT_PRESENCE"
 		case "CallOffer", "CallAccept", "CallTerminate", "CallOfferNotice", "CallRelayLatency":
 			globalEventType = "CALL"
-		case "Connected", "PairSuccess", "TemporaryBan", "LoggedOut", "ConnectFailure", "Disconnected":
+		case "Connected", "PairSuccess", "TemporaryBan", "LoggedOut", "ConnectFailure", "Disconnected", "AccountRestriction":
 			globalEventType = "CONNECTION"
 		case "LabelEdit", "LabelAssociationChat", "LabelAssociationMessage":
 			globalEventType = "LABEL"

@@ -82,6 +82,13 @@ services:
       WEBHOOK_BLOCK_PRIVATE: "${WEBHOOK_BLOCK_PRIVATE:-false}"
       WEBHOOK_ALLOWED_HOSTS: "${WEBHOOK_ALLOWED_HOSTS:-}"
       WEBHOOK_DELIVERY_LOG: "${WEBHOOK_DELIVERY_LOG:-failures}"   # failures | all | off
+      # Assinatura HMAC (X-Webhook-Signature / X-Webhook-Timestamp). Vazio = sem assinatura.
+      WEBHOOK_HMAC_SECRET: "${WEBHOOK_HMAC_SECRET:-}"
+
+      # Resposta automática: cala o bot para o contato quando um humano responde
+      # (celular/WhatsApp Web ou /send/* da API). 0 = sem pausa automática.
+      AUTOREPLY_HUMAN_PAUSE_MINUTES: "${AUTOREPLY_HUMAN_PAUSE_MINUTES:-60}"
+      AUTOREPLY_PAUSE_ON_API: "${AUTOREPLY_PAUSE_ON_API:-true}"
 
       # Botões/listas: vazio = padrão; "bot" ou "legacy" só se o WhatsApp mudar
       INTERACTIVE_NODES: "${INTERACTIVE_NODES:-}"

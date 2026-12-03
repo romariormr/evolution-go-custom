@@ -1,5 +1,22 @@
 # Evolution GO - Changelog
 
+## v0.19.0
+
+### Resposta automática: pausa quando um humano responde
+- Quando alguém responde o contato **pelo celular / WhatsApp Web** ou **pela API** (`/send/*`), a resposta automática fica calada para aquele contato por `AUTOREPLY_HUMAN_PAUSE_MINUTES` (padrão 60; `0` desliga a pausa automática). `AUTOREPLY_PAUSE_ON_API=false` faz só o celular contar. Campanhas, agendamentos e a própria resposta automática não pausam.
+- A pausa nunca encurta uma pausa maior já existente. Vale para o número com ou sem o nono dígito e para o LID do contato. Fica no banco (`auto_reply_pauses`), então sobrevive a reinício.
+- Endpoints (apikey da instância):
+  - `GET /instance/autoreply/:instanceId/pauses` — pausas ativas.
+  - `POST /instance/autoreply/:instanceId/pause` — `{"number": "5511999999999", "minutes": 120}` (`minutes` opcional: padrão = pausa humana; máx. 1 ano). `number` aceita JID.
+  - `POST /instance/autoreply/:instanceId/resume` — `{"number": "..."}`.
+
+### Webhooks assinados (HMAC)
+- Com `WEBHOOK_HMAC_SECRET` definido, toda entrega de webhook (inclusive reenvio e teste) leva `X-Webhook-Timestamp` (Unix, segundos) e `X-Webhook-Signature: sha256=<hex>`, onde a assinatura é `HMAC-SHA256(segredo, timestamp + "." + corpo cru)`. O destino recalcula, compara em tempo constante e recusa timestamp velho (ex.: > 5 min). Sem o env, nada muda.
+
+### Aviso de restrição da conta
+- O WhatsApp avisa quando limita a conta a abrir conversas novas ("reachout timelock", o "shadow-ban" de quem dispara demais). Agora isso vira o webhook **`AccountRestriction`** (grupo `CONNECTION`): `{"active": true, "enforcementType": "...", "endsAt": "2026-12-04T15:00:00Z", "endsAtUnix": 1796396400}`.
+- `GET /instance/restriction/:instanceId` devolve o último aviso (gravado em `instance_restrictions`). Restrição com `endsAt` já passado volta como `active: false`. O WhatsApp só avisa — não há consulta sob demanda —, então sem aviso a resposta é `active: false`.
+
 ## v0.18.1
 
 Formato real da **figurinha com som**, capturado de um celular no HML: a mensagem chega embrulhada em `audioStickerMessage → message → stickerMessage`, com o áudio (Opus) dentro da figurinha e `messageSecret` no contexto.

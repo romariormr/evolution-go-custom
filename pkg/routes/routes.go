@@ -48,6 +48,13 @@ type Routes struct {
 	autoReplyHandler        *autoreply.Handler
 	campaignHandler         *campaign.Handler
 	historyHandler          *history.Handler
+	restrictionHandler      gin.HandlerFunc
+}
+
+// WithRestriction liga GET /instance/restriction/:instanceId.
+func (r *Routes) WithRestriction(h gin.HandlerFunc) *Routes {
+	r.restrictionHandler = h
+	return r
 }
 
 // WithHistory liga as rotas do histórico de mensagens.
@@ -158,6 +165,12 @@ func (r *Routes) AssignRoutes(eng *gin.Engine) {
 				routes.POST("/autoreply/:instanceId", r.autoReplyHandler.Create)
 				routes.PUT("/autoreply/:instanceId/:ruleId", r.autoReplyHandler.Update)
 				routes.DELETE("/autoreply/:instanceId/:ruleId", r.autoReplyHandler.Delete)
+				routes.GET("/autoreply/:instanceId/pauses", r.autoReplyHandler.ListPauses)
+				routes.POST("/autoreply/:instanceId/pause", r.autoReplyHandler.Pause)
+				routes.POST("/autoreply/:instanceId/resume", r.autoReplyHandler.Resume)
+			}
+			if r.restrictionHandler != nil {
+				routes.GET("/restriction/:instanceId", r.restrictionHandler)
 			}
 			if r.campaignHandler != nil {
 				routes.GET("/campaign/:instanceId", r.campaignHandler.List)
@@ -188,6 +201,10 @@ func (r *Routes) AssignRoutes(eng *gin.Engine) {
 	routes = eng.Group("/send")
 	{
 		routes.Use(r.authMiddleware.Auth)
+		if r.autoReplyHandler != nil {
+			// envio pela API pausa a resposta automática daquele contato
+			routes.Use(r.autoReplyHandler.SendMiddleware())
+		}
 		{
 			routes.POST("/text", r.jidValidationMiddleware.ValidateNumberFieldWithFormatJid(), r.sendHandler.SendText)
 			routes.POST("/link", r.jidValidationMiddleware.ValidateNumberFieldWithFormatJid(), r.sendHandler.SendLink)
