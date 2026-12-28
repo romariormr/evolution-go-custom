@@ -219,7 +219,8 @@ func setupRouter(db *gorm.DB, authDB *sql.DB, sqliteDB *sql.DB, config *config.C
 
 	chatwootRepository := chatwoot_repository.NewChatwootRepository(db)
 	chatwootContactMapRepository := chatwoot_repository.NewChatwootContactMapRepository(db)
-	chatwootService := chatwoot_service.NewChatwootService(chatwootRepository, chatwootContactMapRepository, instanceRepository, config.ServerUrl)
+	chatwootService := chatwoot_service.NewChatwootService(chatwootRepository, chatwootContactMapRepository, chatwoot_repository.NewChatwootMessageMapRepository(db), instanceRepository, config.ServerUrl, config.ChatwootWebhookSecret)
+	chatwootService.StartCleanup()
 	chatwootHandler := chatwoot_handler.NewChatwootHandler(chatwootService)
 
 	whatsmeowService := whatsmeow_service.NewWhatsmeowService(
@@ -296,6 +297,7 @@ func setupRouter(db *gorm.DB, authDB *sql.DB, sqliteDB *sql.DB, config *config.C
 	if strings.ToLower(strings.TrimSpace(os.Getenv("MESSAGE_HISTORY"))) != "off" {
 		whatsmeow_service.RegisterMessageHook(historyService.OnMessage)
 		whatsmeow_service.RegisterReceiptHook(historyService.OnReceipt)
+	whatsmeow_service.RegisterReceiptHook(chatwootService.OnReceipt)
 		whatsmeow_service.RegisterHistorySyncHook(historyService.OnHistorySync)
 		send_service.SentHook = historyService.OnSent
 		whatsmeow_service.MessageForRetry = historyService.ForRetry
@@ -495,6 +497,7 @@ func migrate(db *gorm.DB) {
 		&access_model.AccessAudit{},
 		&chatwoot_model.ChatwootConfig{},
 		&chatwoot_model.ChatwootContactMap{},
+		&chatwoot_model.ChatwootMessageMap{},
 		&webhook_producer.WebhookDelivery{},
 		&schedule.ScheduledMessage{},
 		&autoreply.Rule{},

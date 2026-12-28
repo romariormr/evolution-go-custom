@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/EvolutionAPI/evolution-go/pkg/safefetch"
 	"io"
+	"net/url"
 	"path"
 	"strings"
 	"sync"
@@ -16,10 +17,10 @@ import (
 	instance_model "github.com/EvolutionAPI/evolution-go/pkg/instance/model"
 	instance_repository "github.com/EvolutionAPI/evolution-go/pkg/instance/repository"
 	"github.com/gomessguii/logger"
+	"go.mau.fi/whatsmeow/types/events"
 )
 
 // SetConfigStruct é o payload aceito em POST /instance/chatwoot/:instanceId.
-// Campos que o usuário não informa (InboxId) ficam fora daqui de propósito.
 type SetConfigStruct struct {
 	Enabled                 bool   `json:"enabled"`
 	Url                     string `json:"url"`
@@ -36,6 +37,10 @@ type SetConfigStruct struct {
 	DaysLimitImportMessages int    `json:"daysLimitImportMessages"`
 	AutoCreate              bool   `json:"autoCreate"`
 	IgnoreGroups            bool   `json:"ignoreGroups"`
+
+	// InboxId liga a instância a uma inbox (tipo API) que já existe no Chatwoot, em
+	// vez de criar outra. Vazio mantém a inbox atual ou, com AutoCreate, cria uma.
+	InboxId string `json:"inboxId"`
 }
 
 type ChatwootService interface {
@@ -97,6 +102,16 @@ type ChatwootService interface {
 	// contato real conhecido (ex.: é a conversa de status QR/conexão).
 	HandleAgentReply(instanceId, chatwootConversationId string, reply AgentReplyStruct) error
 
+	// QueueAgentReply faz o HandleAgentReply em segundo plano, na ordem de cada
+	// conversa. É o que o webhook usa (ver replyQueue).
+	QueueAgentReply(instanceId, chatwootConversationId string, reply AgentReplyStruct)
+
+	// OnReceipt leva os recibos (entregue/lida) para a mensagem no Chatwoot.
+	OnReceipt(instance *instance_model.Instance, evt *events.Receipt)
+
+	// StartCleanup inicia a limpeza periódica dos vínculos de mensagem.
+	StartCleanup()
+
 	// SetSender injeta o MessageSender depois da construção — necessário porque
 	// send_service depende de whatsmeow_service, que depende de chatwoot_service
 	// (pro fluxo de entrada), então não dá pra passar isso no construtor sem
@@ -122,6 +137,8 @@ type MessageSender interface {
 // AgentReplyStruct é o que o handler do webhook do Chatwoot extrai do payload
 // pra passar pro HandleAgentReply.
 type AgentReplyStruct struct {
+	// MessageId é o id da mensagem no Chatwoot, usado para devolver o status.
+	MessageId   string
 	Content     string
 	SenderName  string
 	Attachments []AgentReplyAttachment
@@ -191,6 +208,7 @@ func consumeAgentSent(waMsgID string) bool {
 type chatwootService struct {
 	repo           chatwoot_repository.ChatwootRepository
 	contactMapRepo chatwoot_repository.ChatwootContactMapRepository
+	messageMapRepo chatwoot_repository.ChatwootMessageMapRepository
 	instanceRepo   instance_repository.InstanceRepository
 	client         *chatwoot_client.Client
 	sender         MessageSender
@@ -200,6 +218,15 @@ type chatwootService struct {
 	// automática). Vazio = não seta webhook (usuário configura manual).
 	serverURL string
 
+	// webhookSecret é o CHATWOOT_WEBHOOK_SECRET (vazio = rota aberta).
+	webhookSecret string
+
+	// download baixa o anexo do agente; campo só para os testes trocarem.
+	download func(AgentReplyAttachment) (data []byte, mediaType, filename string, err error)
+
+	pending pendingReceipts
+	replies replyQueue
+
 	// contactLocks serializa find-or-create por (instanceId, jid) — sem isso,
 	// duas mensagens quase simultâneas do mesmo contato podem criar dois
 	// contatos/conversas duplicados no Chatwoot (bug real que o evolution-api
@@ -208,13 +235,16 @@ type chatwootService struct {
 	contactLocks sync.Map
 }
 
-func NewChatwootService(repo chatwoot_repository.ChatwootRepository, contactMapRepo chatwoot_repository.ChatwootContactMapRepository, instanceRepo instance_repository.InstanceRepository, serverURL string) ChatwootService {
+func NewChatwootService(repo chatwoot_repository.ChatwootRepository, contactMapRepo chatwoot_repository.ChatwootContactMapRepository, messageMapRepo chatwoot_repository.ChatwootMessageMapRepository, instanceRepo instance_repository.InstanceRepository, serverURL, webhookSecret string) ChatwootService {
 	return &chatwootService{
 		repo:           repo,
 		contactMapRepo: contactMapRepo,
+		messageMapRepo: messageMapRepo,
 		instanceRepo:   instanceRepo,
 		client:         chatwoot_client.NewClient(),
 		serverURL:      serverURL,
+		webhookSecret:  webhookSecret,
+		download:       downloadChatwootAttachment,
 	}
 }
 
@@ -264,29 +294,44 @@ func (s *chatwootService) SetConfig(instanceId string, input SetConfigStruct, pu
 		IgnoreGroups:            input.IgnoreGroups,
 	}
 
+	previousInbox := ""
+	if saved, err := s.repo.GetByInstanceId(instanceId); err == nil {
+		previousInbox = saved.InboxId
+	}
+	chosenInbox := strings.TrimSpace(input.InboxId)
+	if chosenInbox == "" {
+		chosenInbox = previousInbox
+	}
+
+	// Confere a inbox antes de salvar. Uma inbox NOVA informada pelo usuário precisa
+	// existir e ser do tipo API; já a que estava salva pode ter sido apagada no
+	// Chatwoot — com AutoCreate ela é recriada (sem isso o id órfão dava 404 em
+	// toda mensagem). Falha de rede com a inbox já salva mantém o que está.
+	recreate := false
+	if cfg.Enabled && chosenInbox != "" {
+		inboxType, err := s.client.InboxType(cfg.Url, cfg.AccountId, cfg.Token, chosenInbox)
+		isNew := chosenInbox != previousInbox
+		switch {
+		case err == nil && inboxType != chatwoot_client.InboxTypeAPI:
+			return nil, "", fmt.Errorf("a inbox %s não é do tipo API (%s)", chosenInbox, inboxType)
+		case errors.Is(err, chatwoot_client.ErrNotFound) && isNew:
+			return nil, "", fmt.Errorf("a inbox %s não existe na conta %s do Chatwoot", chosenInbox, cfg.AccountId)
+		case errors.Is(err, chatwoot_client.ErrNotFound):
+			recreate = cfg.AutoCreate
+		case err != nil && isNew:
+			return nil, "", fmt.Errorf("não foi possível verificar a inbox %s: %w", chosenInbox, err)
+		case err != nil:
+			logger.LogWarn("[%s] chatwoot: não foi possível verificar a inbox %s (mantendo): %v", instanceId, chosenInbox, err)
+		}
+	}
+	cfg.InboxId = chosenInbox
+
 	if err := s.repo.Upsert(cfg); err != nil {
 		return nil, "", err
 	}
 
 	var inboxWarning string
-	if cfg.Enabled && cfg.AutoCreate {
-		// (Re)cria a inbox quando não há uma salva OU quando a salva não existe
-		// mais no Chatwoot (foi deletada). Sem a verificação, um InboxId órfão
-		// (ex.: inbox deletada e recriada no Chatwoot) fica travado e toda criação
-		// de contato/conversa nele dá 404 "Resource could not be found" em loop —
-		// salvar de novo não resolvia porque InboxId != "". Falha de rede na
-		// verificação NÃO conta como "sumiu" (mantém a inbox atual, não recria à toa).
-		needCreate := cfg.InboxId == ""
-		if !needCreate {
-			exists, err := s.client.InboxExists(cfg.Url, cfg.AccountId, cfg.Token, cfg.InboxId)
-			if err != nil {
-				logger.LogWarn("[%s] chatwoot: não foi possível verificar a inbox %s (mantendo): %v", instanceId, cfg.InboxId, err)
-			} else if !exists {
-				logger.LogWarn("[%s] chatwoot: inbox %s da config não existe mais no Chatwoot — recriando", instanceId, cfg.InboxId)
-				needCreate = true
-			}
-		}
-
+	if cfg.Enabled {
 		// URL pública deste serviço pro webhook de volta (resposta do agente ->
 		// WhatsApp). Usa SERVER_URL quando definido; senão cai no host da própria
 		// requisição que salvou a config (o manager acessa pelo domínio público),
@@ -295,12 +340,12 @@ func (s *chatwootService) SetConfig(instanceId string, input SetConfigStruct, pu
 		if base == "" {
 			base = publicBaseURL
 		}
-		webhookURL := ""
-		if base != "" {
-			webhookURL = fmt.Sprintf("%s/instance/chatwoot/webhook/%s", strings.TrimRight(base, "/"), instanceId)
-		}
+		webhookURL := s.webhookURL(base, instanceId)
 
-		if needCreate {
+		if recreate || (cfg.InboxId == "" && cfg.AutoCreate) {
+			if recreate {
+				logger.LogWarn("[%s] chatwoot: inbox %s da config não existe mais no Chatwoot — recriando", instanceId, cfg.InboxId)
+			}
 			inboxName := cfg.NameInbox
 			if inboxName == "" {
 				inboxName = instanceId
@@ -323,13 +368,38 @@ func (s *chatwootService) SetConfig(instanceId string, input SetConfigStruct, pu
 		if webhookURL != "" && cfg.InboxId != "" {
 			if err := s.client.UpdateInboxWebhook(cfg.Url, cfg.AccountId, cfg.Token, cfg.InboxId, webhookURL); err != nil {
 				logger.LogWarn("[%s] chatwoot: falha ao configurar webhook da inbox %s: %v", instanceId, cfg.InboxId, err)
+				if inboxWarning == "" {
+					inboxWarning = fmt.Sprintf("config salva, mas não foi possível apontar o webhook da inbox %s: %v", cfg.InboxId, err)
+				}
 			} else {
-				logger.LogInfo("[%s] chatwoot: webhook da inbox %s apontando para %s", instanceId, cfg.InboxId, webhookURL)
+				logger.LogInfo("[%s] chatwoot: webhook da inbox %s configurado", instanceId, cfg.InboxId)
 			}
 		}
 	}
 
+	// A conversa de status (QR/conexão) pertence à inbox antiga: esquece para ser
+	// recriada na inbox atual.
+	if previousInbox != "" && cfg.InboxId != previousInbox {
+		if err := s.repo.ClearQrConversation(instanceId); err != nil {
+			logger.LogWarn("[%s] chatwoot: falha ao limpar a conversa de status: %v", instanceId, err)
+		}
+	}
+
 	return cfg, inboxWarning, nil
+}
+
+// webhookURL monta o endereço que o Chatwoot chama quando o agente responde. Com
+// CHATWOOT_WEBHOOK_SECRET definido, já inclui o token exigido pela rota — sem ele,
+// salvar a config trocaria o endereço por um que a própria rota recusa.
+func (s *chatwootService) webhookURL(base, instanceId string) string {
+	if base == "" {
+		return ""
+	}
+	u := fmt.Sprintf("%s/instance/chatwoot/webhook/%s", strings.TrimRight(base, "/"), instanceId)
+	if s.webhookSecret != "" {
+		u += "?token=" + url.QueryEscape(s.webhookSecret)
+	}
+	return u
 }
 
 func (s *chatwootService) DeleteConfig(instanceId string) error {
@@ -519,7 +589,17 @@ func (s *chatwootService) ensureRealContactConversation(cfg *chatwoot_model.Chat
 		return "", fmt.Errorf("falha ao criar contato %s no chatwoot: %w", jid, err)
 	}
 
-	conversationId, err := s.client.CreateConversation(cfg.Url, cfg.AccountId, cfg.Token, cfg.InboxId, sourceId, contactId)
+	// Inbox que já era usada (outra integração, ou instância recriada): continua na
+	// conversa que o contato já tem em vez de abrir outra e separar o histórico.
+	conversationId, err := s.client.LatestConversation(cfg.Url, cfg.AccountId, cfg.Token, contactId, cfg.InboxId)
+	if err != nil {
+		logger.LogWarn("[%s] chatwoot: não foi possível procurar conversa anterior de %s (abrindo nova): %v", cfg.InstanceId, jid, err)
+	}
+	if conversationId == "" {
+		conversationId, err = s.client.CreateConversation(cfg.Url, cfg.AccountId, cfg.Token, cfg.InboxId, sourceId, contactId)
+	} else {
+		err = nil
+	}
 	if err != nil {
 		return "", fmt.Errorf("falha ao criar conversa do contato %s no chatwoot: %w", jid, err)
 	}
@@ -797,37 +877,59 @@ func (s *chatwootService) HandleAgentReply(instanceId, chatwootConversationId st
 		content = fmt.Sprintf("*%s:*\n%s", reply.SenderName, content)
 	}
 
-	if len(reply.Attachments) > 0 {
-		attachment := reply.Attachments[0]
-		data, mediaType, filename, err := downloadChatwootAttachment(attachment)
-		if err != nil {
-			logger.LogWarn("[%s] chatwoot: falha ao baixar anexo do agente: %v", instanceId, err)
-			return err
-		}
+	waMsgIDs, chatJID, err := s.sendAgentReply(number, content, reply.Attachments, instance)
+	remember(chatJID)
+	if err != nil {
+		logger.LogWarn("[%s] chatwoot: falha ao reenviar resposta do agente pro WhatsApp (numero=%s): %v", instanceId, number, err)
+		// Sem vínculo de recibo aqui: um "entregue" da parte que saiu apagaria o aviso
+		// de falha.
+		s.markFailed(cfg, chatwootConversationId, reply.MessageId, err)
+		return err
+	}
+	for _, waMsgID := range waMsgIDs {
+		s.trackMessage(cfg, chatwootConversationId, reply.MessageId, waMsgID)
+	}
 
-		waMsgID, chatJID, err := s.sender.SendMedia(number, data, mediaType, filename, content, instance)
-		if err != nil {
-			logger.LogWarn("[%s] chatwoot: falha ao reenviar mídia do agente pro WhatsApp (numero=%s): %v", instanceId, number, err)
-			return err
+	logger.LogInfo("[%s] chatwoot: resposta do agente reenviada pro WhatsApp (jid=%s, partes=%d)", instanceId, chatJID, len(waMsgIDs))
+	return nil
+}
+
+// sendAgentReply envia o texto e TODOS os anexos da resposta. O texto vai como
+// legenda do primeiro anexo; áudio não tem legenda no WhatsApp, então nesse caso o
+// texto sai antes, em mensagem própria. Um anexo com erro não impede os demais.
+func (s *chatwootService) sendAgentReply(number, content string, attachments []AgentReplyAttachment, instance *instance_model.Instance) (waMsgIDs []string, chatJID string, err error) {
+	var errs []error
+	sent := func(waMsgID, jid string, sendErr error) {
+		if sendErr != nil {
+			errs = append(errs, sendErr)
+			return
 		}
 		// Marca pra ignorar o eco fromMe desse envio (já está no Chatwoot).
 		markAgentSent(waMsgID)
-		remember(chatJID)
-
-		logger.LogInfo("[%s] chatwoot: mídia do agente reenviada pro WhatsApp (jid=%s)", instanceId, chatJID)
-		return nil
+		waMsgIDs = append(waMsgIDs, waMsgID)
+		if jid != "" {
+			chatJID = jid
+		}
 	}
 
-	waMsgID, chatJID, err := s.sender.SendText(number, content, instance)
-	if err != nil {
-		logger.LogWarn("[%s] chatwoot: falha ao reenviar resposta do agente pro WhatsApp (numero=%s): %v", instanceId, number, err)
-		return err
+	if content != "" && (len(attachments) == 0 || attachments[0].FileType == "audio") {
+		sent(s.sender.SendText(number, content, instance))
+		content = ""
 	}
-	markAgentSent(waMsgID)
-	remember(chatJID)
-
-	logger.LogInfo("[%s] chatwoot: resposta do agente reenviada pro WhatsApp (jid=%s)", instanceId, chatJID)
-	return nil
+	for i, attachment := range attachments {
+		data, mediaType, filename, downloadErr := s.download(attachment)
+		if downloadErr != nil {
+			errs = append(errs, fmt.Errorf("falha ao baixar o anexo %d: %w", i+1, downloadErr))
+			continue
+		}
+		sent(s.sender.SendMedia(number, data, mediaType, filename, content, instance))
+		content = "" // legenda só no primeiro que sair
+	}
+	if content != "" {
+		// O anexo que levaria a legenda não pôde ser baixado: não perde o texto.
+		sent(s.sender.SendText(number, content, instance))
+	}
+	return waMsgIDs, chatJID, errors.Join(errs...)
 }
 
 // downloadChatwootAttachment baixa o anexo que o agente enviou no Chatwoot (a

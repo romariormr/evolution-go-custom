@@ -43,6 +43,11 @@ const chatwootSchema = z.object({
   token: z.string().optional(),
   signMsg: z.boolean().optional(),
   nameInbox: z.string().optional(),
+  inboxId: z
+    .string()
+    .trim()
+    .regex(/^\d*$/, "Use só o número da inbox")
+    .optional(),
   organization: z.string().optional(),
   logo: z.string().optional(),
   conversationPending: z.boolean().optional(),
@@ -294,6 +299,7 @@ export default function InstanceSettings() {
           token: data.token || "",
           signMsg: data.signMsg || false,
           nameInbox: data.nameInbox || "",
+          inboxId: data.inboxId || "",
           organization: data.organization || "",
           logo: data.logo || "",
           conversationPending: data.conversationPending || false,
@@ -307,6 +313,7 @@ export default function InstanceSettings() {
       );
 
       setChatwootInboxId(config.inboxId);
+      resetChatwoot(config);
       if (warning) {
         toast.warning(warning);
       } else {
@@ -756,11 +763,28 @@ export default function InstanceSettings() {
                       {...registerChatwoot("nameInbox")}
                       className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                     />
-                    {chatwootInboxId && (
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Inbox criada — id {chatwootInboxId}
-                      </p>
-                    )}
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="chatwootInboxId"
+                      className="block text-sm font-medium text-foreground mb-1"
+                    >
+                      Inbox ID
+                    </label>
+                    <input
+                      id="chatwootInboxId"
+                      type="text"
+                      inputMode="numeric"
+                      placeholder="Vazio = criar nova"
+                      {...registerChatwoot("inboxId")}
+                      className="w-full rounded-md border border-input bg-background px-3 py-2 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                    />
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {chatwootErrors.inboxId?.message ||
+                        (chatwootInboxId
+                          ? `Em uso: ${chatwootInboxId}. Troque para ligar a outra inbox (tipo API).`
+                          : "Informe para usar uma inbox (tipo API) que já existe no Chatwoot.")}
+                    </p>
                   </div>
                   <div>
                     <label

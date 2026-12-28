@@ -64,38 +64,85 @@ func (c *Client) CreateInbox(baseURL, accountId, token, inboxName, webhookURL st
 	return fmt.Sprintf("%d", parsed.Id), nil
 }
 
-// InboxExists checa se a inbox ainda existe na conta do Chatwoot. Serve pra
-// self-heal: se a inbox salva na config foi deletada no Chatwoot, o InboxId fica
-// órfão e toda criação de contato/conversa nela dá 404 "Resource could not be
-// found". Retorna (true, nil) se existe, (false, nil) se 404, e erro em falha de
-// rede/outros status (nesse caso o chamador NÃO deve assumir que sumiu).
+// InboxTypeAPI é o único tipo de inbox que esta integração consegue usar.
+const InboxTypeAPI = "Channel::Api"
+
+// InboxType devolve o tipo do canal da inbox ("Channel::Api", "Channel::Email"...)
+// ou ErrNotFound se ela não existe. Em falha de rede/outros status devolve outro
+// erro — nesse caso o chamador NÃO deve assumir que a inbox sumiu.
 // Doc: GET /api/v1/accounts/{account_id}/inboxes/{inbox_id}
-func (c *Client) InboxExists(baseURL, accountId, token, inboxId string) (bool, error) {
-	if inboxId == "" {
-		return false, nil
-	}
-	url := fmt.Sprintf("%s/api/v1/accounts/%s/inboxes/%s", strings.TrimRight(baseURL, "/"), accountId, inboxId)
+func (c *Client) InboxType(baseURL, accountId, token, inboxId string) (string, error) {
+	url := fmt.Sprintf("%s/api/v1/accounts/%s/inboxes/%s", strings.TrimRight(baseURL, "/"), accountId, neturl.PathEscape(inboxId))
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	req.Header.Set("api_access_token", token)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 
-	switch {
-	case resp.StatusCode == http.StatusOK:
-		return true, nil
-	case resp.StatusCode == http.StatusNotFound:
-		return false, nil
+	switch resp.StatusCode {
+	case http.StatusOK:
+		var inbox struct {
+			ChannelType string `json:"channel_type"`
+		}
+		if err := json.Unmarshal(body, &inbox); err != nil {
+			return "", fmt.Errorf("resposta inesperada do chatwoot ao ler inbox: %w", err)
+		}
+		return inbox.ChannelType, nil
+	case http.StatusNotFound:
+		return "", ErrNotFound
 	default:
-		return false, fmt.Errorf("chatwoot retornou %d ao verificar inbox %s: %s", resp.StatusCode, inboxId, string(body))
+		return "", fmt.Errorf("chatwoot retornou %d ao verificar inbox %s: %s", resp.StatusCode, inboxId, string(body))
 	}
+}
+
+// LatestConversation devolve a conversa mais recente do contato nessa inbox, ou ""
+// se não houver. Mantém o histórico numa conversa só quando a inbox já era usada
+// por outra integração.
+// Doc: GET /api/v1/accounts/{account_id}/contacts/{contact_id}/conversations
+func (c *Client) LatestConversation(baseURL, accountId, token, contactId, inboxId string) (string, error) {
+	url := fmt.Sprintf("%s/api/v1/accounts/%s/contacts/%s/conversations", strings.TrimRight(baseURL, "/"), accountId, contactId)
+	respBody, err := c.doJSON(http.MethodGet, url, token, nil)
+	if err != nil {
+		return "", err
+	}
+	var parsed struct {
+		Payload []struct {
+			Id             int   `json:"id"`
+			InboxId        int   `json:"inbox_id"`
+			LastActivityAt int64 `json:"last_activity_at"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
+		return "", fmt.Errorf("resposta inesperada do chatwoot ao listar conversas do contato: %w", err)
+	}
+	latest, latestAt := "", int64(-1)
+	for _, conv := range parsed.Payload {
+		if strconv.Itoa(conv.InboxId) == inboxId && conv.LastActivityAt > latestAt {
+			latest, latestAt = strconv.Itoa(conv.Id), conv.LastActivityAt
+		}
+	}
+	return latest, nil
+}
+
+// UpdateMessageStatus muda o status da mensagem (delivered/read/failed).
+// externalError é o motivo mostrado ao agente quando failed. O Chatwoot só aceita
+// em inbox do tipo API.
+// Doc: PATCH /api/v1/accounts/{account_id}/conversations/{conversation_id}/messages/{id}
+func (c *Client) UpdateMessageStatus(baseURL, accountId, token, conversationId, messageId, status, externalError string) error {
+	url := fmt.Sprintf("%s/api/v1/accounts/%s/conversations/%s/messages/%s", strings.TrimRight(baseURL, "/"), accountId, conversationId, messageId)
+	body := map[string]any{"status": status}
+	if externalError != "" {
+		body["external_error"] = externalError
+	}
+	_, err := c.doJSON(http.MethodPatch, url, token, body)
+	return err
 }
 
 // ConversationAssignee devolve o agente atribuído à conversa (0 = nenhum) e o
