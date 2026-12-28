@@ -8,6 +8,7 @@
 - **Entregue, lida e falha**: os recibos do WhatsApp atualizam o status da mensagem do agente no Chatwoot. Se o envio não sai, a mensagem aparece como falha, com o motivo. Não vale para grupos.
 - **Todos os anexos são enviados** (antes só o primeiro). Texto junto com áudio sai em mensagem própria, porque áudio não tem legenda no WhatsApp.
 - **Envio em segundo plano**: o webhook responde na hora e as respostas saem em ordem por conversa. O Chatwoot espera só 5 segundos e marcava como falha mensagens que ainda estavam sendo enviadas.
+- **Conversa iniciada pelo agente**: a segunda mensagem falhava com "não tem WhatsApp", porque o contato ficava gravado pelo LID como se fosse telefone. Vínculos já gravados assim também voltam a funcionar.
 - **Webhook com segredo**: com `CHATWOOT_WEBHOOK_SECRET` definido, salvar a configuração grava na inbox o endereço já com `?token=`. Quem definir a variável precisa salvar de novo a configuração do Chatwoot de cada instância.
 
 ## v0.19.2

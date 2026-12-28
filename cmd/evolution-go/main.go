@@ -92,6 +92,18 @@ var version = "0.0.0"
 // pkg/sendMessage/service direto (ciclo: sendMessage -> whatsmeow -> chatwoot).
 type chatwootMessageSenderAdapter struct {
 	sendService send_service.SendService
+	altJID      func(instanceId string, j types.JID) types.JID
+}
+
+// chatJID devolve o chat pelo telefone quando o envio volta com LID. As mensagens
+// recebidas chegam pelo telefone, então os dois lados caem no mesmo vínculo.
+func (a chatwootMessageSenderAdapter) chatJID(instance *instance_model.Instance, chat types.JID) string {
+	if chat.Server == types.HiddenUserServer {
+		if pn := a.altJID(instance.Id, chat); !pn.IsEmpty() {
+			chat = pn.ToNonAD()
+		}
+	}
+	return chat.String()
 }
 
 // Devolvem o ID da mensagem no WhatsApp pro chatwoot_service marcar o envio do
@@ -101,7 +113,7 @@ func (a chatwootMessageSenderAdapter) SendText(number, text string, instance *in
 	if err != nil || resp == nil {
 		return "", "", err
 	}
-	return resp.Info.ID, resp.Info.Chat.String(), nil
+	return resp.Info.ID, a.chatJID(instance, resp.Info.Chat), nil
 }
 
 func (a chatwootMessageSenderAdapter) SendMedia(number string, data []byte, mediaType, filename, caption string, instance *instance_model.Instance) (string, string, error) {
@@ -114,7 +126,7 @@ func (a chatwootMessageSenderAdapter) SendMedia(number string, data []byte, medi
 	if err != nil || resp == nil {
 		return "", "", err
 	}
-	return resp.Info.ID, resp.Info.Chat.String(), nil
+	return resp.Info.ID, a.chatJID(instance, resp.Info.Chat), nil
 }
 
 func init() {
@@ -250,11 +262,8 @@ func setupRouter(db *gorm.DB, authDB *sql.DB, sqliteDB *sql.DB, config *config.C
 		loggerWrapper,
 	)
 	sendMessageService := send_service.NewSendService(clientPointer, whatsmeowService, config, loggerWrapper)
-	chatwootService.SetSender(chatwootMessageSenderAdapter{sendService: sendMessageService})
-	scheduleService := schedule.NewService(db, sendMessageService, instanceRepository, loggerWrapper)
-	scheduleService.Start()
-	autoReplyService := autoreply.NewService(db, sendMessageService, chatwootService, loggerWrapper)
-	autoReplyService.SetJIDResolver(func(instanceId string, j types.JID) types.JID {
+	// Troca LID por telefone (e vice-versa) pelo mapa do whatsmeow. Vazio = não sabe.
+	resolveAltJID := func(instanceId string, j types.JID) types.JID {
 		c := clientPointer[instanceId]
 		if c == nil || c.Store == nil || c.Store.LIDs == nil {
 			return types.EmptyJID
@@ -270,7 +279,12 @@ func setupRouter(db *gorm.DB, authDB *sql.DB, sqliteDB *sql.DB, config *config.C
 			return types.EmptyJID
 		}
 		return alt
-	})
+	}
+	chatwootService.SetSender(chatwootMessageSenderAdapter{sendService: sendMessageService, altJID: resolveAltJID})
+	scheduleService := schedule.NewService(db, sendMessageService, instanceRepository, loggerWrapper)
+	scheduleService.Start()
+	autoReplyService := autoreply.NewService(db, sendMessageService, chatwootService, loggerWrapper)
+	autoReplyService.SetJIDResolver(resolveAltJID)
 	autoReplyService.StartCleanup()
 	whatsmeow_service.RegisterIncomingMessageHook(autoReplyService.HandleIncoming)
 	whatsmeow_service.RegisterMessageHook(autoReplyService.OnMessage) // pausa quando o humano responde pelo celular

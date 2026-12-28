@@ -751,7 +751,12 @@ func numberFromChatwootContact(identifier, phone string) string {
 }
 
 // jidFromMapping extrai o número (sem @domínio) do JID cacheado, pro send_service.
+// LID vai inteiro: os dígitos dele não são um telefone, e sem o "@lid" o envio era
+// recusado como "não tem WhatsApp".
 func jidFromMapping(jid string) string {
+	if strings.HasSuffix(jid, "@lid") {
+		return jid
+	}
 	if at := strings.Index(jid, "@"); at != -1 {
 		return jid[:at]
 	}

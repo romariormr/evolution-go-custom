@@ -354,6 +354,18 @@ func TestIncomingMessageReusesConversationOfTheInbox(t *testing.T) {
 	}
 }
 
+func TestJidFromMapping(t *testing.T) {
+	for jid, want := range map[string]string{
+		"5511999999999@s.whatsapp.net": "5511999999999",
+		"133000000000000@lid":          "133000000000000@lid",
+		"5511999999999":                "5511999999999",
+	} {
+		if got := jidFromMapping(jid); got != want {
+			t.Errorf("%s: %q, esperado %q", jid, got, want)
+		}
+	}
+}
+
 func TestReplyQueueKeepsOrderAndDoesNotBlock(t *testing.T) {
 	var q replyQueue
 	var mu sync.Mutex
