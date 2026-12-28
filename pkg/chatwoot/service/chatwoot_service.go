@@ -17,6 +17,7 @@ import (
 	instance_model "github.com/EvolutionAPI/evolution-go/pkg/instance/model"
 	instance_repository "github.com/EvolutionAPI/evolution-go/pkg/instance/repository"
 	"github.com/gomessguii/logger"
+	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
 
@@ -117,6 +118,8 @@ type ChatwootService interface {
 	// (pro fluxo de entrada), então não dá pra passar isso no construtor sem
 	// criar um ciclo de inicialização em main.go.
 	SetSender(sender MessageSender)
+	// SetJIDResolver injeta a troca telefone <-> LID do whatsmeow (vazio = não sabe).
+	SetJIDResolver(f func(instanceId string, j types.JID) types.JID)
 }
 
 // MessageSender é a única coisa que chatwoot_service precisa do sendMessage
@@ -236,6 +239,7 @@ type chatwootService struct {
 	instanceRepo   instance_repository.InstanceRepository
 	client         *chatwoot_client.Client
 	sender         MessageSender
+	altJID         func(instanceId string, j types.JID) types.JID
 
 	// serverURL é a URL pública deste Evolution GO (env SERVER_URL), usada pra
 	// montar o webhook_url da inbox no Chatwoot (resposta do agente -> WhatsApp
@@ -274,6 +278,27 @@ func NewChatwootService(repo chatwoot_repository.ChatwootRepository, contactMapR
 
 func (s *chatwootService) SetSender(sender MessageSender) {
 	s.sender = sender
+}
+
+func (s *chatwootService) SetJIDResolver(f func(instanceId string, j types.JID) types.JID) {
+	s.altJID = f
+}
+
+// altIdentifiers devolve o LID de um contato conhecido pelo telefone: integrações
+// anteriores podem ter guardado o contato só pelo LID.
+func (s *chatwootService) altIdentifiers(instanceId, jid string) []string {
+	if s.altJID == nil {
+		return nil
+	}
+	parsed, err := types.ParseJID(jid)
+	if err != nil || parsed.Server != types.DefaultUserServer {
+		return nil
+	}
+	alt := s.altJID(instanceId, parsed.ToNonAD())
+	if alt.IsEmpty() {
+		return nil
+	}
+	return []string{alt.ToNonAD().String()}
 }
 
 func (s *chatwootService) lockContact(instanceId, jid string) func() {
@@ -608,7 +633,7 @@ func (s *chatwootService) ensureRealContactConversation(cfg *chatwoot_model.Chat
 		}
 	}
 
-	contactId, sourceId, err := s.client.FindOrCreateContact(cfg.Url, cfg.AccountId, cfg.Token, cfg.InboxId, name, phone, jid)
+	contactId, sourceId, err := s.client.FindOrCreateContact(cfg.Url, cfg.AccountId, cfg.Token, cfg.InboxId, name, phone, jid, s.altIdentifiers(cfg.InstanceId, jid)...)
 	if err != nil {
 		return "", fmt.Errorf("falha ao criar contato %s no chatwoot: %w", jid, err)
 	}

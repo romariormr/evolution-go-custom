@@ -310,6 +310,7 @@ func setupRouter(db *gorm.DB, authDB *sql.DB, sqliteDB *sql.DB, config *config.C
 		return alt
 	}
 	chatwootService.SetSender(chatwootMessageSenderAdapter{sendService: sendMessageService, altJID: resolveAltJID})
+	chatwootService.SetJIDResolver(resolveAltJID)
 	scheduleService := schedule.NewService(db, sendMessageService, instanceRepository, loggerWrapper)
 	scheduleService.Start()
 	autoReplyService := autoreply.NewService(db, sendMessageService, chatwootService, loggerWrapper)

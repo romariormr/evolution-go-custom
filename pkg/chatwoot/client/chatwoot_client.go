@@ -270,11 +270,26 @@ func (c *Client) doJSON(method, url, token string, body map[string]any) ([]byte,
 	return nil, fmt.Errorf("falha após %d tentativas: %w", len(retryDelays)+1, lastErr)
 }
 
-// FindOrCreateContact garante que existe um contato com esse telefone vinculado à inbox
+// FindOrCreateContact garante que existe um contato vinculado à inbox
 // (contact_inbox), criando-o se necessário. Retorna o contactId e o sourceId (identidade
 // do contato dentro do canal da inbox, usado pra abrir a conversa).
+//
+// Procura antes de criar: o contato pode já existir com o celular brasileiro escrito
+// com ou sem o nono dígito, ou guardado só pelo identifier (JID) ou por um dos
+// altIdentifiers (LID). Criar direto abriria um segundo contato e separaria o histórico.
 // Doc: POST /api/v1/accounts/{account_id}/contacts
-func (c *Client) FindOrCreateContact(baseURL, accountId, token, inboxId, name, phoneNumber, identifier string) (contactId string, sourceId string, err error) {
+func (c *Client) FindOrCreateContact(baseURL, accountId, token, inboxId, name, phoneNumber, identifier string, altIdentifiers ...string) (contactId string, sourceId string, err error) {
+	contactId, sourceId, searchErr := c.searchContact(baseURL, accountId, token, inboxId, phoneNumber, append([]string{identifier}, altIdentifiers...))
+	if contactId != "" {
+		if sourceId == "" {
+			sourceId, err = c.EnsureContactInbox(baseURL, accountId, token, contactId, inboxId)
+			if err != nil {
+				return "", "", err
+			}
+		}
+		return contactId, sourceId, nil
+	}
+
 	url := fmt.Sprintf("%s/api/v1/accounts/%s/contacts", strings.TrimRight(baseURL, "/"), accountId)
 
 	inboxIdInt, _ := strconv.Atoi(inboxId)
@@ -291,23 +306,8 @@ func (c *Client) FindOrCreateContact(baseURL, accountId, token, inboxId, name, p
 
 	respBody, err := c.doJSON(http.MethodPost, url, token, body)
 	if err != nil {
-		// Create falhou quase sempre porque o contato JÁ EXISTE nessa conta —
-		// tipicamente vinculado a uma inbox antiga (inbox recriada). Localiza o
-		// contato e garante o vínculo (contact_inbox) com a inbox ATUAL; sem isso
-		// o contato existe mas não tem source_id nessa inbox e a conversa nunca
-		// é criada ("não encontrado após falha ao criar").
-		cid, sid, ferr := c.searchContact(baseURL, accountId, token, phoneNumber, identifier, inboxId)
-		if ferr != nil {
-			return "", "", ferr
-		}
-		if sid != "" {
-			return cid, sid, nil
-		}
-		sid, aerr := c.EnsureContactInbox(baseURL, accountId, token, cid, inboxId)
-		if aerr != nil {
-			return "", "", aerr
-		}
-		return cid, sid, nil
+		// Se a busca também falhou, os dois motivos ajudam a entender.
+		return "", "", errors.Join(err, searchErr)
 	}
 
 	var parsed struct {
@@ -327,86 +327,88 @@ func (c *Client) FindOrCreateContact(baseURL, accountId, token, inboxId, name, p
 	return fmt.Sprintf("%d", parsed.Payload.Contact.Id), parsed.Payload.ContactInbox.SourceId, nil
 }
 
-// searchContact acha um contato já existente na conta pelo telefone (1:1) ou pelo
-// identifier (grupo, que não tem telefone). Devolve o contactId mesmo quando o
-// contato NÃO está vinculado à inbox atual — nesse caso sourceId vem vazio e o
-// chamador cria o vínculo com EnsureContactInbox. Exigir o vínculo aqui era o que
-// quebrava tudo depois de recriar a inbox.
-func (c *Client) searchContact(baseURL, accountId, token, phoneNumber, identifier, inboxId string) (contactId string, sourceId string, err error) {
-	query := phoneNumber
-	if query == "" {
-		query = identifier
-	}
-	if query == "" {
-		return "", "", fmt.Errorf("sem telefone nem identifier pra buscar contato no chatwoot")
-	}
-	url := fmt.Sprintf("%s/api/v1/accounts/%s/contacts/search?q=%s", strings.TrimRight(baseURL, "/"), accountId, neturl.QueryEscape(query))
-
-	req, reqErr := http.NewRequest(http.MethodGet, url, nil)
-	if reqErr != nil {
-		return "", "", reqErr
-	}
-	req.Header.Set("api_access_token", token)
-
-	resp, doErr := c.httpClient.Do(req)
-	if doErr != nil {
-		return "", "", doErr
-	}
-	defer resp.Body.Close()
-
-	respBody, readErr := io.ReadAll(resp.Body)
-	if readErr != nil {
-		return "", "", readErr
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", "", fmt.Errorf("chatwoot retornou %d ao buscar contato: %s", resp.StatusCode, string(respBody))
+// searchContact acha um contato já existente na conta. Tenta, nesta ordem, o telefone,
+// o mesmo celular com/sem o nono dígito e os identifiers. Quem já está vinculado à
+// inbox atual tem preferência (é onde está o histórico); sem nenhum vinculado, devolve
+// o primeiro achado com sourceId vazio e o chamador cria o vínculo.
+// contactId vazio = não existe, ou a busca falhou (err diz o motivo).
+func (c *Client) searchContact(baseURL, accountId, token, inboxId, phoneNumber string, identifiers []string) (contactId string, sourceId string, err error) {
+	type contact struct {
+		Id             int    `json:"id"`
+		PhoneNumber    string `json:"phone_number"`
+		Identifier     string `json:"identifier"`
+		ContactInboxes []struct {
+			SourceId string `json:"source_id"`
+			Inbox    struct {
+				Id int `json:"id"`
+			} `json:"inbox"`
+		} `json:"contact_inboxes"`
 	}
 
-	var parsed struct {
-		Payload []struct {
-			Id             int    `json:"id"`
-			PhoneNumber    string `json:"phone_number"`
-			Identifier     string `json:"identifier"`
-			ContactInboxes []struct {
-				SourceId string `json:"source_id"`
-				Inbox    struct {
-					Id int `json:"id"`
-				} `json:"inbox"`
-			} `json:"contact_inboxes"`
-		} `json:"payload"`
-	}
-	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return "", "", fmt.Errorf("resposta inesperada do chatwoot ao buscar contato: %w", err)
-	}
-
-	// A busca do chatwoot é fuzzy (por nome/email/telefone parcial) — sem checar o
-	// telefone exato aqui, um resultado qualquer do texto pesquisado podia ser aceito
-	// como se fosse o contato certo (já aconteceu: query malformada casou com um
-	// contato real completamente sem relação, e as mensagens de status foram parar
-	// na conversa dele).
-	for _, found := range parsed.Payload {
-		// Casa de forma exata: telefone quando há telefone (1:1), senão identifier
-		// (grupo). A busca do Chatwoot é fuzzy — sem o match exato um contato
-		// qualquer poderia ser aceito (já aconteceu com as mensagens de status).
-		if phoneNumber != "" {
-			if found.PhoneNumber != phoneNumber {
+	// A busca do chatwoot é fuzzy (nome/email/telefone parcial) — sem conferir o valor
+	// exato, um resultado qualquer do texto pesquisado podia ser aceito como se fosse o
+	// contato certo (já aconteceu com as mensagens de status).
+	try := func(query string, match func(contact) bool) (found bool) {
+		if query == "" {
+			return false
+		}
+		url := fmt.Sprintf("%s/api/v1/accounts/%s/contacts/search?q=%s", strings.TrimRight(baseURL, "/"), accountId, neturl.QueryEscape(query))
+		respBody, reqErr := c.doJSON(http.MethodGet, url, token, nil)
+		if reqErr != nil {
+			err = fmt.Errorf("falha ao buscar contato no chatwoot: %w", reqErr)
+			return false
+		}
+		var parsed struct {
+			Payload []contact `json:"payload"`
+		}
+		if jsonErr := json.Unmarshal(respBody, &parsed); jsonErr != nil {
+			err = fmt.Errorf("resposta inesperada do chatwoot ao buscar contato: %w", jsonErr)
+			return false
+		}
+		for _, ct := range parsed.Payload {
+			if !match(ct) {
 				continue
 			}
-		} else if found.Identifier != identifier {
-			continue
-		}
-
-		// Achou o contato. Se já tem vínculo com a inbox atual, devolve o source_id;
-		// senão devolve só o contactId e o chamador cria o vínculo.
-		for _, ci := range found.ContactInboxes {
-			if fmt.Sprintf("%d", ci.Inbox.Id) == inboxId {
-				return fmt.Sprintf("%d", found.Id), ci.SourceId, nil
+			for _, ci := range ct.ContactInboxes {
+				if strconv.Itoa(ci.Inbox.Id) == inboxId {
+					contactId, sourceId = strconv.Itoa(ct.Id), ci.SourceId
+					return true
+				}
+			}
+			if contactId == "" {
+				contactId = strconv.Itoa(ct.Id)
 			}
 		}
-		return fmt.Sprintf("%d", found.Id), "", nil
+		return false
 	}
 
-	return "", "", fmt.Errorf("contato %q não encontrado no chatwoot após falha ao criar", query)
+	for _, phone := range []string{phoneNumber, otherBrazilMobile(phoneNumber)} {
+		if try(phone, func(ct contact) bool { return ct.PhoneNumber == phone }) {
+			return contactId, sourceId, nil
+		}
+	}
+	for _, identifier := range identifiers {
+		if try(identifier, func(ct contact) bool { return ct.Identifier == identifier }) {
+			return contactId, sourceId, nil
+		}
+	}
+	return contactId, "", err
+}
+
+// otherBrazilMobile devolve o mesmo celular brasileiro na outra grafia: sem o nono
+// dígito quando ele está presente, com ele quando falta. O WhatsApp usa as duas,
+// conforme a idade da conta. "" quando não é celular do Brasil.
+func otherBrazilMobile(phone string) string {
+	if !strings.HasPrefix(phone, "+55") {
+		return ""
+	}
+	switch {
+	case len(phone) == 14 && phone[5] == '9' && phone[6] >= '6': // +55 DD 9XXXXXXXX
+		return phone[:5] + phone[6:]
+	case len(phone) == 13 && phone[5] >= '6': // +55 DD XXXXXXXX (fixo começa com 2 a 5)
+		return phone[:5] + "9" + phone[5:]
+	}
+	return ""
 }
 
 // EnsureContactInbox vincula um contato já existente à inbox informada e devolve
