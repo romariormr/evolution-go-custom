@@ -79,13 +79,14 @@ type ChatwootService interface {
 	// NotifyIncomingMessage repassa uma mensagem de texto recebida no WhatsApp pro
 	// Chatwoot, criando contato/conversa do contato real (por JID) se ainda não
 	// existir. No-op silencioso se a instância não tem Chatwoot habilitado.
-	NotifyIncomingMessage(instanceId, jid, senderName, text, groupName string) error
+	// waMsgID evita gravar duas vezes a mesma mensagem (ver onceInbox).
+	NotifyIncomingMessage(instanceId, jid, senderName, text, groupName, waMsgID string) error
 
 	// NotifyIncomingMedia é a versão do NotifyIncomingMessage pra mídia (imagem,
 	// áudio, vídeo, documento) — mimeType é o Content-Type real (ex.: "audio/ogg"),
 	// necessário pro Chatwoot renderizar o anexo certo (player de áudio/vídeo/
 	// imagem) em vez de link de download genérico.
-	NotifyIncomingMedia(instanceId, jid, senderName string, data []byte, mimeType, filename, caption, groupName string) error
+	NotifyIncomingMedia(instanceId, jid, senderName string, data []byte, mimeType, filename, caption, groupName, waMsgID string) error
 
 	// NotifyOutgoingMessage espelha no Chatwoot uma mensagem que SAIU do próprio
 	// WhatsApp (fromMe) — ex.: o operador respondeu pelo celular. Entra como
@@ -261,6 +262,9 @@ type chatwootService struct {
 	// original já teve que corrigir: "Chatwoot contact duplication during
 	// import"). Chave = instanceId+"|"+jid, valor = *sync.Mutex.
 	contactLocks sync.Map
+
+	// seen descarta a segunda entrega da mesma mensagem do WhatsApp.
+	seen onceInbox
 }
 
 func NewChatwootService(repo chatwoot_repository.ChatwootRepository, contactMapRepo chatwoot_repository.ChatwootContactMapRepository, messageMapRepo chatwoot_repository.ChatwootMessageMapRepository, instanceRepo instance_repository.InstanceRepository, serverURL, webhookSecret string) ChatwootService {
@@ -718,7 +722,7 @@ func (s *chatwootService) sendMediaHealing(cfg *chatwoot_model.ChatwootConfig, j
 	return s.client.SendMediaMessage(cfg.Url, cfg.AccountId, cfg.Token, conversationId, data, filename, mimeType, caption, messageType, sourceId)
 }
 
-func (s *chatwootService) NotifyIncomingMessage(instanceId, jid, senderName, text, groupName string) error {
+func (s *chatwootService) NotifyIncomingMessage(instanceId, jid, senderName, text, groupName, waMsgID string) error {
 	cfg, err := s.repo.GetByInstanceId(instanceId)
 	if err != nil || !cfg.Enabled || cfg.InboxId == "" {
 		return nil
@@ -740,7 +744,9 @@ func (s *chatwootService) NotifyIncomingMessage(instanceId, jid, senderName, tex
 		content = senderName + ": " + text
 	}
 
-	if err := s.sendTextHealing(cfg, jid, senderName, groupName, content, "incoming", ""); err != nil {
+	if err := s.seen.do(instanceId, waMsgID, func() error {
+		return s.sendTextHealing(cfg, jid, senderName, groupName, content, "incoming", "")
+	}); err != nil {
 		logger.LogWarn("[%s] chatwoot: falha ao enviar mensagem de %s: %v", instanceId, jid, err)
 		return err
 	}
@@ -748,7 +754,7 @@ func (s *chatwootService) NotifyIncomingMessage(instanceId, jid, senderName, tex
 	return nil
 }
 
-func (s *chatwootService) NotifyIncomingMedia(instanceId, jid, senderName string, data []byte, mimeType, filename, caption, groupName string) error {
+func (s *chatwootService) NotifyIncomingMedia(instanceId, jid, senderName string, data []byte, mimeType, filename, caption, groupName, waMsgID string) error {
 	cfg, err := s.repo.GetByInstanceId(instanceId)
 	if err != nil || !cfg.Enabled || cfg.InboxId == "" {
 		return nil
@@ -771,7 +777,9 @@ func (s *chatwootService) NotifyIncomingMedia(instanceId, jid, senderName string
 
 	// mimeType real (ex.: "audio/ogg") precisa ir no upload — sem ele o Chatwoot
 	// classifica o anexo como "file" genérico em vez de audio/image/video.
-	if err := s.sendMediaHealing(cfg, jid, senderName, groupName, data, filename, mimeType, mediaCaption, "incoming", ""); err != nil {
+	if err := s.seen.do(instanceId, waMsgID, func() error {
+		return s.sendMediaHealing(cfg, jid, senderName, groupName, data, filename, mimeType, mediaCaption, "incoming", "")
+	}); err != nil {
 		logger.LogWarn("[%s] chatwoot: falha ao enviar mídia (%s) de %s: %v", instanceId, mimeType, jid, err)
 		return err
 	}
@@ -814,7 +822,7 @@ func jidFromMapping(jid string) string {
 
 // outgoingAllowed centraliza as checagens comuns do espelhamento de mensagens
 // enviadas (fromMe). Devolve a config quando deve espelhar, ou nil pra ignorar.
-func (s *chatwootService) outgoingAllowed(instanceId, jid, waMsgID string) *chatwoot_model.ChatwootConfig {
+func (s *chatwootService) outgoingAllowed(instanceId, jid string) *chatwoot_model.ChatwootConfig {
 	cfg, err := s.repo.GetByInstanceId(instanceId)
 	if err != nil || !cfg.Enabled || cfg.InboxId == "" {
 		return nil
@@ -825,23 +833,32 @@ func (s *chatwootService) outgoingAllowed(instanceId, jid, waMsgID string) *chat
 	if isGroupJID(jid) && cfg.IgnoreGroups {
 		return nil
 	}
-	// Foi o próprio agente que enviou pelo Chatwoot: já está lá, não duplica.
-	if consumeAgentSent(waMsgID) {
-		return nil
-	}
 	return cfg
+}
+
+// mirrorOutgoing espelha uma mensagem fromMe uma única vez. O eco do que o próprio
+// agente enviou pelo Chatwoot já está lá: conta como gravado, sem enviar de novo.
+func (s *chatwootService) mirrorOutgoing(instanceId, waMsgID string, send func() error) error {
+	return s.seen.do(instanceId, waMsgID, func() error {
+		if consumeAgentSent(waMsgID) {
+			return nil
+		}
+		return send()
+	})
 }
 
 func (s *chatwootService) NotifyOutgoingMessage(instanceId, jid, contactName, text, groupName, waMsgID string) error {
 	if text == "" {
 		return nil
 	}
-	cfg := s.outgoingAllowed(instanceId, jid, waMsgID)
+	cfg := s.outgoingAllowed(instanceId, jid)
 	if cfg == nil {
 		return nil
 	}
 
-	if err := s.sendTextHealing(cfg, jid, contactName, groupName, text, "outgoing", "WAID:"+waMsgID); err != nil {
+	if err := s.mirrorOutgoing(instanceId, waMsgID, func() error {
+		return s.sendTextHealing(cfg, jid, contactName, groupName, text, "outgoing", "WAID:"+waMsgID)
+	}); err != nil {
 		logger.LogWarn("[%s] chatwoot: falha ao espelhar mensagem enviada para %s: %v", instanceId, jid, err)
 		return err
 	}
@@ -853,12 +870,14 @@ func (s *chatwootService) NotifyOutgoingMedia(instanceId, jid, contactName strin
 	if len(data) == 0 {
 		return nil
 	}
-	cfg := s.outgoingAllowed(instanceId, jid, waMsgID)
+	cfg := s.outgoingAllowed(instanceId, jid)
 	if cfg == nil {
 		return nil
 	}
 
-	if err := s.sendMediaHealing(cfg, jid, contactName, groupName, data, filename, mimeType, caption, "outgoing", "WAID:"+waMsgID); err != nil {
+	if err := s.mirrorOutgoing(instanceId, waMsgID, func() error {
+		return s.sendMediaHealing(cfg, jid, contactName, groupName, data, filename, mimeType, caption, "outgoing", "WAID:"+waMsgID)
+	}); err != nil {
 		logger.LogWarn("[%s] chatwoot: falha ao espelhar mídia enviada para %s: %v", instanceId, jid, err)
 		return err
 	}
