@@ -1,5 +1,11 @@
 # Evolution GO - Changelog
 
+## v0.20.1
+
+### Chatwoot
+- **Menu com botões ou lista**: mensagem do Chatwoot com `content_type: input_select` (criada por API ou bot) chega ao WhatsApp com opções clicáveis: botões até 3 itens, lista de 4 a 10. Acima disso, ou se o WhatsApp recusar, vai como texto numerado. Sai sem a assinatura do agente.
+- **Clique aparece no Chatwoot**: o toque num botão ou item de lista entra na conversa como mensagem do contato. Antes só texto digitado chegava.
+
 ## v0.20.0
 
 ### Chatwoot
@@ -9,8 +15,6 @@
 - **Todos os anexos são enviados** (antes só o primeiro). Texto junto com áudio sai em mensagem própria, porque áudio não tem legenda no WhatsApp.
 - **Envio em segundo plano**: o webhook responde na hora e as respostas saem em ordem por conversa. O Chatwoot espera só 5 segundos e marcava como falha mensagens que ainda estavam sendo enviadas.
 - **Conversa iniciada pelo agente**: a segunda mensagem falhava com "não tem WhatsApp", porque o contato ficava gravado pelo LID como se fosse telefone. Vínculos já gravados assim também voltam a funcionar.
-- **Menu com botões ou lista**: mensagem do Chatwoot com `content_type: input_select` (criada por API ou bot) chega ao WhatsApp com opções clicáveis: botões até 3 itens, lista de 4 a 10. Acima disso, ou se o WhatsApp recusar, vai como texto numerado. Sai sem a assinatura do agente.
-- **Clique aparece no Chatwoot**: o toque num botão ou item de lista entra na conversa como mensagem do contato. Antes só texto digitado chegava.
 - **Webhook com segredo**: com `CHATWOOT_WEBHOOK_SECRET` definido, salvar a configuração grava na inbox o endereço já com `?token=`. Quem definir a variável precisa salvar de novo a configuração do Chatwoot de cada instância.
 
 ## v0.19.2
