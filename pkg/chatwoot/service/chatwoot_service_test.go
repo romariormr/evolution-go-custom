@@ -374,7 +374,7 @@ func TestIncomingMessageReusesConversationOfTheInbox(t *testing.T) {
 				"POST /conversations/2/messages": "{}", "POST /conversations/6/messages": "{}",
 			})
 			repo.cfg = savedConfig(url, "42")
-			if err := s.NotifyIncomingMessage("i1", "5511@s.whatsapp.net", "Fulano", "oi", ""); err != nil {
+			if err := s.NotifyIncomingMessage("i1", "5511@s.whatsapp.net", "Fulano", "oi", "", "WA1"); err != nil {
 				t.Fatal(err)
 			}
 			all := calls()
@@ -430,7 +430,7 @@ func TestIncomingMessageFindsContactSavedAnotherWay(t *testing.T) {
 			s, repo, _, _, _ := newTestService(t, nil)
 			repo.cfg = savedConfig(srv.URL, "42")
 			s.SetJIDResolver(func(string, types.JID) types.JID { return types.NewJID("123", types.HiddenUserServer) })
-			if err := s.NotifyIncomingMessage("i1", jid, "Fulano", "oi", ""); err != nil {
+			if err := s.NotifyIncomingMessage("i1", jid, "Fulano", "oi", "", "WA1"); err != nil {
 				t.Fatal(err)
 			}
 			want := c.wantId
@@ -441,6 +441,111 @@ func TestIncomingMessageFindsContactSavedAnotherWay(t *testing.T) {
 				t.Fatalf("criou=%v, mensagem foi para %s", created, sentTo)
 			}
 		})
+	}
+}
+
+// Mensagem indecifrável na primeira tentativa: o reenvio do remetente e a cópia do
+// celular chegam com o mesmo ID. Só uma pode entrar no Chatwoot.
+func TestSameWhatsAppMessageEntersOnce(t *testing.T) {
+	const jid = "5511@s.whatsapp.net"
+	routes := map[string]string{
+		"POST /contacts":                `{"payload":{"contact":{"id":5},"contact_inbox":{"source_id":"src"}}}`,
+		"GET /contacts/5/conversations": `{"payload":[{"id":2,"inbox_id":42}]}`,
+	}
+	const post = "POST /conversations/2/messages"
+	sent := func(calls []call) (n int) {
+		for _, c := range calls {
+			if c.method+" "+c.path == post {
+				n++
+			}
+		}
+		return n
+	}
+	setup := func(t *testing.T) (*chatwootService, func() []call) {
+		r := map[string]string{post: "{}"}
+		for k, v := range routes {
+			r[k] = v
+		}
+		s, repo, _, calls, url := newTestService(t, r)
+		repo.cfg = savedConfig(url, "42")
+		return s, calls
+	}
+	cases := map[string]struct {
+		run  func(s *chatwootService, i int) error
+		want int
+	}{
+		"texto recebido repetido": {func(s *chatwootService, _ int) error {
+			return s.NotifyIncomingMessage("i1", jid, "Fulano", "oi", "", "3EB0A")
+		}, 1},
+		"mídia recebida repetida": {func(s *chatwootService, _ int) error {
+			return s.NotifyIncomingMedia("i1", jid, "Fulano", []byte("x"), "image/png", "a.png", "", "", "3EB0A")
+		}, 1},
+		"enviada pelo celular repetida": {func(s *chatwootService, _ int) error {
+			return s.NotifyOutgoingMessage("i1", jid, "Fulano", "oi", "", "3EB0A")
+		}, 1},
+		"mesmo texto em mensagens diferentes": {func(s *chatwootService, i int) error {
+			return s.NotifyIncomingMessage("i1", jid, "Fulano", "oi", "", fmt.Sprint("3EB0", i))
+		}, 4},
+		"mesmo ID em outra instância": {func(s *chatwootService, i int) error {
+			return s.NotifyIncomingMessage(fmt.Sprint("i", i), jid, "Fulano", "oi", "", "3EB0A")
+		}, 4},
+		"sem ID não descarta": {func(s *chatwootService, _ int) error {
+			return s.NotifyIncomingMessage("i1", jid, "Fulano", "oi", "", "")
+		}, 4},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			s, calls := setup(t)
+			var wg sync.WaitGroup
+			for i := 0; i < 4; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					if err := c.run(s, i); err != nil {
+						t.Error(err)
+					}
+				}()
+			}
+			wg.Wait()
+			if n := sent(calls()); n != c.want {
+				t.Fatalf("entraram %d mensagens, esperado %d", n, c.want)
+			}
+		})
+	}
+
+	t.Run("eco repetido da resposta do agente", func(t *testing.T) {
+		s, calls := setup(t)
+		markAgentSent("WA-AGENTE")
+		for i := 0; i < 2; i++ {
+			if err := s.NotifyOutgoingMessage("i1", jid, "Fulano", "oi", "", "WA-AGENTE"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n := sent(calls()); n != 0 {
+			t.Fatalf("eco do agente entrou %d vez(es)", n)
+		}
+	})
+}
+
+// Se o Chatwoot recusou a primeira, a segunda entrega ainda pode salvar a mensagem.
+func TestOnceInboxRetriesAfterFailureAndExpires(t *testing.T) {
+	var o onceInbox
+	n := 0
+	fail := func() error { n++; return errors.New("fora do ar") }
+	ok := func() error { n++; return nil }
+	if o.do("i1", "A", fail) == nil {
+		t.Fatal("erro sumiu")
+	}
+	_ = o.do("i1", "A", ok)
+	_ = o.do("i1", "A", ok)
+	if n != 2 {
+		t.Fatalf("executou %d vezes, esperado 2", n)
+	}
+	o.items["i1|A"].at = time.Now().Add(-onceInboxTTL - time.Minute)
+	o.lastSweep = time.Time{}
+	_ = o.do("i1", "B", ok)
+	if _, still := o.items["i1|A"]; still {
+		t.Fatal("registro vencido não foi apagado")
 	}
 }
 

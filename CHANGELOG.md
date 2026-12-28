@@ -1,5 +1,13 @@
 # Evolution GO - Changelog
 
+## v0.20.3
+
+### Chatwoot
+- **Mensagem não entra repetida**: quando a primeira tentativa não pode ser decifrada, o WhatsApp entrega a mesma mensagem duas vezes (reenvio do remetente e cópia do celular). A segunda, com o mesmo ID, agora é descartada, tanto nas recebidas quanto nas enviadas pelo celular.
+
+### Segurança
+- O log do pareamento não mostra mais os dados da instância, que incluíam o token.
+
 ## v0.20.2
 
 ### Chatwoot

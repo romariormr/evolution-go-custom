@@ -1177,7 +1177,7 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
 
 		mycli.loggerWrapper.GetLogger(mycli.userID).LogInfo("[%s] Updating JID: %s in Instance: %s", mycli.userID, mycli.WAClient.Store.ID.String(), instance.Jid)
 
-		mycli.loggerWrapper.GetLogger(mycli.userID).LogInfo("[%s] Attempting to update instance in DB: %+v", mycli.userID, instance)
+		mycli.loggerWrapper.GetLogger(mycli.userID).LogInfo("[%s] Attempting to update instance in DB: %s", mycli.userID, instance.Name)
 		err = mycli.instanceRepository.Update(instance)
 		if err != nil {
 			mycli.loggerWrapper.GetLogger(mycli.userID).LogError("[%s] Error updating instance: %s", mycli.userID, err)
@@ -1792,7 +1792,7 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
 							if fromMe {
 								_ = mycli.chatwootService.NotifyOutgoingMedia(mycli.Instance.Id, jid, contactName, mediaBytes, mediaMime, filename, caption, groupName, waMsgID)
 							} else {
-								_ = mycli.chatwootService.NotifyIncomingMedia(mycli.Instance.Id, jid, contactName, mediaBytes, mediaMime, filename, caption, groupName)
+								_ = mycli.chatwootService.NotifyIncomingMedia(mycli.Instance.Id, jid, contactName, mediaBytes, mediaMime, filename, caption, groupName, waMsgID)
 							}
 						}()
 					}
@@ -2016,7 +2016,7 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
 						// são descartados pelo waMsgID dentro do serviço.
 						_ = mycli.chatwootService.NotifyOutgoingMessage(mycli.Instance.Id, jid, contactName, text, groupName, waMsgID)
 					} else {
-						_ = mycli.chatwootService.NotifyIncomingMessage(mycli.Instance.Id, jid, contactName, text, groupName)
+						_ = mycli.chatwootService.NotifyIncomingMessage(mycli.Instance.Id, jid, contactName, text, groupName, waMsgID)
 					}
 				}()
 			}
