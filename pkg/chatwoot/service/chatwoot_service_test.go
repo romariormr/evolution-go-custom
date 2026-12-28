@@ -385,6 +385,65 @@ func TestIncomingMessageReusesConversationOfTheInbox(t *testing.T) {
 	}
 }
 
+// Contato que já existe na inbox com o cadastro escrito de outro jeito: a mensagem
+// tem que cair nele, sem criar um segundo contato.
+func TestIncomingMessageFindsContactSavedAnotherWay(t *testing.T) {
+	const jid = "558588887777@s.whatsapp.net"
+	contact := func(id int, phone, identifier string, inbox int) string {
+		return fmt.Sprintf(`{"id":%d,"phone_number":%q,"identifier":%q,"contact_inboxes":[{"source_id":"s","inbox":{"id":%d}}]}`, id, phone, identifier, inbox)
+	}
+	for name, c := range map[string]struct {
+		found  map[string]string // texto buscado -> contatos devolvidos
+		wantId string            // "" = cria um novo
+	}{
+		"nono dígito a mais, sem identifier":   {map[string]string{"+5585988887777": contact(5, "+5585988887777", "", 42)}, "5"},
+		"identifier certo, telefone diferente": {map[string]string{jid: contact(5, "+5511900000000", jid, 42)}, "5"},
+		"guardado só pelo LID":                 {map[string]string{"123@lid": contact(5, "+123", "123@lid", 42)}, "5"},
+		"prefere quem está na inbox": {map[string]string{
+			"+558588887777":  contact(9, "+558588887777", jid, 8),
+			"+5585988887777": contact(5, "+5585988887777", "", 42),
+		}, "5"},
+		"ignora resultado parecido": {map[string]string{"+558588887777": contact(9, "+5585888877771", "", 42)}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			created := false
+			var sentTo string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				path := strings.TrimPrefix(r.URL.Path, "/api/v1/accounts/1")
+				switch {
+				case path == "/contacts/search":
+					_, _ = io.WriteString(w, `{"payload":[`+c.found[r.URL.Query().Get("q")]+`]}`)
+				case r.Method == "POST" && path == "/contacts":
+					created = true
+					_, _ = io.WriteString(w, `{"payload":{"contact":{"id":77},"contact_inbox":{"source_id":"n"}}}`)
+				case strings.HasSuffix(path, "/conversations"):
+					id := strings.Split(path, "/")[2]
+					_, _ = io.WriteString(w, `{"payload":[{"id":`+id+`0,"inbox_id":42,"last_activity_at":1}]}`)
+				case strings.HasSuffix(path, "/messages"):
+					sentTo = path
+					_, _ = io.WriteString(w, "{}")
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+			s, repo, _, _, _ := newTestService(t, nil)
+			repo.cfg = savedConfig(srv.URL, "42")
+			s.SetJIDResolver(func(string, types.JID) types.JID { return types.NewJID("123", types.HiddenUserServer) })
+			if err := s.NotifyIncomingMessage("i1", jid, "Fulano", "oi", ""); err != nil {
+				t.Fatal(err)
+			}
+			want := c.wantId
+			if want == "" {
+				want = "77"
+			}
+			if created != (c.wantId == "") || sentTo != "/conversations/"+want+"0/messages" {
+				t.Fatalf("criou=%v, mensagem foi para %s", created, sentTo)
+			}
+		})
+	}
+}
+
 func TestJidFromMapping(t *testing.T) {
 	for jid, want := range map[string]string{
 		"5511999999999@s.whatsapp.net": "5511999999999",

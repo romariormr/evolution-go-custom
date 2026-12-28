@@ -1,5 +1,10 @@
 # Evolution GO - Changelog
 
+## v0.20.2
+
+### Chatwoot
+- **Contato antigo é reconhecido**: antes de criar, procura o contato pelo telefone, pelo mesmo celular brasileiro com ou sem o nono dígito, pelo JID e pelo LID. Quem já está na inbox tem preferência. Antes, um cadastro escrito de outro jeito abria um segundo contato e separava o histórico, ou a mensagem não entrava (JID igual com telefone diferente).
+
 ## v0.20.1
 
 ### Chatwoot
