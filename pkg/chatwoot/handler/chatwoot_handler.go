@@ -1,6 +1,7 @@
 package chatwoot_handler
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -205,6 +206,9 @@ type chatwootWebhookPayload struct {
 	MessageType string `json:"message_type"`
 	Private     bool   `json:"private"`
 	Content     string `json:"content"`
+	ContentType string `json:"content_type"`
+	// Cru de propósito: o formato muda conforme o content_type (ver replyOptions).
+	ContentAttributes json.RawMessage `json:"content_attributes"`
 	// SourceId identifica a origem da mensagem. As que o Evolution GO espelha do
 	// WhatsApp vêm com "WAID:<id>" — precisam ser ignoradas aqui, senão o webhook
 	// reenviaria pro contato a mensagem que acabou de chegar do WhatsApp (loop).
@@ -230,6 +234,35 @@ type chatwootWebhookPayload struct {
 		DataUrl  string `json:"data_url"`
 		FileType string `json:"file_type"`
 	} `json:"attachments"`
+}
+
+// replyOptions extrai as opções de uma mensagem "input_select". Fora do formato
+// esperado, a mensagem segue como texto comum.
+func (p chatwootWebhookPayload) replyOptions() []chatwoot_service.ReplyOption {
+	if p.ContentType != "input_select" {
+		return nil
+	}
+	var attrs struct {
+		Items []struct {
+			Title string `json:"title"`
+			Value any    `json:"value"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(p.ContentAttributes, &attrs); err != nil {
+		return nil
+	}
+	var options []chatwoot_service.ReplyOption
+	for _, item := range attrs.Items {
+		if item.Title == "" {
+			continue
+		}
+		value := item.Title
+		if item.Value != nil && item.Value != "" {
+			value = fmt.Sprint(item.Value)
+		}
+		options = append(options, chatwoot_service.ReplyOption{Title: item.Title, Value: value})
+	}
+	return options
 }
 
 // Webhook recebe os eventos do Chatwoot (configurado na inbox: Settings ->
@@ -294,6 +327,7 @@ func (h *chatwootHandler) Webhook(ctx *gin.Context) {
 		Content:           payload.Content,
 		SenderName:        payload.Sender.Name,
 		Attachments:       attachments,
+		Options:           payload.replyOptions(),
 		ContactId:         contactId,
 		ContactIdentifier: contact.Identifier,
 		ContactPhone:      contact.PhoneNumber,

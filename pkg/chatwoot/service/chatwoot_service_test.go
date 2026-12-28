@@ -129,6 +129,10 @@ func (s *fakeSender) SendMedia(_ string, _ []byte, mediaType, filename, caption 
 	return s.send(mediaType + ":" + filename + ":" + caption)
 }
 
+func (s *fakeSender) SendOptions(_, text string, options []ReplyOption, _ *instance_model.Instance) (string, string, error) {
+	return s.send(fmt.Sprintf("options:%s:%v", text, options))
+}
+
 type call struct {
 	method, path string
 	body         map[string]any
@@ -232,6 +236,33 @@ func TestSetConfigExistingInbox(t *testing.T) {
 			}
 			if created != c.wantCreate {
 				t.Fatalf("criou inbox = %v", created)
+			}
+		})
+	}
+}
+
+func TestAgentReplyWithOptions(t *testing.T) {
+	two := []ReplyOption{{"Admissão", "1"}, {"Férias", "2"}}
+	cases := []struct {
+		name, failOn string
+		options      []ReplyOption
+		want         string
+	}{
+		{"clicável, sem assinatura", "", two, "options:Escolha:[{Admissão 1} {Férias 2}]"},
+		{"recusado vira texto", "options:", two, "text:Escolha\n\n*1* - Admissão\n*2* - Férias"},
+		{"acima do limite vira texto", "", make([]ReplyOption, maxListOptions+1), "text:Escolha\n\n*1* - "},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s, repo, sender, _, url := newTestService(t, map[string]string{"PATCH /conversations/9/messages/77": "{}"})
+			repo.cfg = savedConfig(url, "42")
+			repo.cfg.SignMsg = true
+			sender.failOn = c.failOn
+			if err := s.HandleAgentReply("i1", "9", AgentReplyStruct{MessageId: "77", Content: "Escolha", SenderName: "Bot", ContactPhone: "+5511", Options: c.options}); err != nil {
+				t.Fatal(err)
+			}
+			if len(sender.log) != 1 || !strings.HasPrefix(sender.log[0], c.want) {
+				t.Fatalf("enviado %q, esperado %q", sender.log, c.want)
 			}
 		})
 	}

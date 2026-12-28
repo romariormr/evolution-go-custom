@@ -132,6 +132,9 @@ type MessageSender interface {
 	// SendMedia manda um arquivo — mediaType é "image"/"video"/"audio"/"document"
 	// (mesma nomenclatura do endpoint /send/media já existente).
 	SendMedia(number string, data []byte, mediaType, filename, caption string, instance *instance_model.Instance) (msgID string, chatJID string, err error)
+	// SendOptions manda o texto com opções clicáveis (botões ou lista, conforme a
+	// quantidade).
+	SendOptions(number, text string, options []ReplyOption, instance *instance_model.Instance) (msgID string, chatJID string, err error)
 }
 
 // AgentReplyStruct é o que o handler do webhook do Chatwoot extrai do payload
@@ -142,6 +145,8 @@ type AgentReplyStruct struct {
 	Content     string
 	SenderName  string
 	Attachments []AgentReplyAttachment
+	// Options vem de mensagem "input_select" do Chatwoot (menu criado por API/bot).
+	Options []ReplyOption
 
 	// Contato da conversa, como o Chatwoot manda no webhook
 	// (conversation.meta.sender). Usado quando a conversa foi aberta pelo agente
@@ -149,6 +154,25 @@ type AgentReplyStruct struct {
 	ContactId         string
 	ContactIdentifier string
 	ContactPhone      string
+}
+
+// ReplyOption é um item do input_select: Title aparece para o contato, Value é o id.
+type ReplyOption struct {
+	Title string
+	Value string
+}
+
+// maxListOptions é o limite de linhas de uma lista no WhatsApp.
+const maxListOptions = 10
+
+// optionsAsText é o menu escrito, para quando não dá para enviar opções clicáveis.
+func optionsAsText(content string, options []ReplyOption) string {
+	var b strings.Builder
+	b.WriteString(content + "\n")
+	for i, o := range options {
+		fmt.Fprintf(&b, "\n*%d* - %s", i+1, o.Title)
+	}
+	return b.String()
 }
 
 type AgentReplyAttachment struct {
@@ -880,6 +904,21 @@ func (s *chatwootService) HandleAgentReply(instanceId, chatwootConversationId st
 	content := reply.Content
 	if cfg.SignMsg && reply.SenderName != "" && content != "" {
 		content = fmt.Sprintf("*%s:*\n%s", reply.SenderName, content)
+	}
+
+	if len(reply.Options) > 0 && reply.Content != "" && len(reply.Attachments) == 0 {
+		// Menu automático: vai sem a assinatura do agente.
+		content = optionsAsText(reply.Content, reply.Options)
+		if len(reply.Options) <= maxListOptions {
+			waMsgID, jid, sendErr := s.sender.SendOptions(number, reply.Content, reply.Options, instance)
+			if sendErr == nil {
+				markAgentSent(waMsgID)
+				remember(jid)
+				s.trackMessage(cfg, chatwootConversationId, reply.MessageId, waMsgID)
+				return nil
+			}
+			logger.LogWarn("[%s] chatwoot: opções clicáveis recusadas, enviando o menu em texto: %v", instanceId, sendErr)
+		}
 	}
 
 	waMsgIDs, chatJID, err := s.sendAgentReply(number, content, reply.Attachments, instance)

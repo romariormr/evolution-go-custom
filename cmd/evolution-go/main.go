@@ -129,6 +129,35 @@ func (a chatwootMessageSenderAdapter) SendMedia(number string, data []byte, medi
 	return resp.Info.ID, a.chatJID(instance, resp.Info.Chat), nil
 }
 
+// SendOptions usa botões até 3 opções (limite do WhatsApp) e lista acima disso.
+func (a chatwootMessageSenderAdapter) SendOptions(number, text string, options []chatwoot_service.ReplyOption, instance *instance_model.Instance) (string, string, error) {
+	var resp *send_service.MessageSendStruct
+	var err error
+	if len(options) <= 3 {
+		buttons := make([]send_service.Button, 0, len(options))
+		for _, o := range options {
+			buttons = append(buttons, send_service.Button{Type: "reply", DisplayText: o.Title, Id: o.Value})
+		}
+		resp, err = a.sendService.SendButton(&send_service.ButtonStruct{Number: number, Description: text, Buttons: buttons}, instance)
+	} else {
+		rows := make([]send_service.Row, 0, len(options))
+		for _, o := range options {
+			rows = append(rows, send_service.Row{Title: o.Title, RowId: o.Value})
+		}
+		resp, err = a.sendService.SendList(&send_service.ListStruct{
+			Number: number, Description: text, ButtonText: "Ver opções", NativeFlow: true,
+			Sections: []send_service.Section{{Rows: rows}},
+		}, instance)
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if resp == nil {
+		return "", "", fmt.Errorf("envio sem resposta")
+	}
+	return resp.Info.ID, a.chatJID(instance, resp.Info.Chat), nil
+}
+
 func init() {
 	// ldflags -X main.version= sets this at compile time.
 	// If not set (or still default), try reading from VERSION file.

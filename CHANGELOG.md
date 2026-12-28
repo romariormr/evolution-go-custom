@@ -1,5 +1,11 @@
 # Evolution GO - Changelog
 
+## v0.20.1
+
+### Chatwoot
+- **Menu com botões ou lista**: mensagem do Chatwoot com `content_type: input_select` (criada por API ou bot) chega ao WhatsApp com opções clicáveis: botões até 3 itens, lista de 4 a 10. Acima disso, ou se o WhatsApp recusar, vai como texto numerado. Sai sem a assinatura do agente.
+- **Clique aparece no Chatwoot**: o toque num botão ou item de lista entra na conversa como mensagem do contato. Antes só texto digitado chegava.
+
 ## v0.20.0
 
 ### Chatwoot

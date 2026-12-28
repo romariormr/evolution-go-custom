@@ -1988,6 +1988,9 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
 			if text == "" {
 				text = evt.Message.GetExtendedTextMessage().GetText()
 			}
+			if text == "" {
+				text = interactiveReplyText(evt.Message)
+			}
 			if text != "" {
 				jid := evt.Info.Chat.String()
 				pushName := evt.Info.PushName
