@@ -200,6 +200,7 @@ func (h *chatwootHandler) ResetStatusConversation(ctx *gin.Context) {
 }
 
 type chatwootWebhookPayload struct {
+	Id          int    `json:"id"`
 	Event       string `json:"event"`
 	MessageType string `json:"message_type"`
 	Private     bool   `json:"private"`
@@ -236,10 +237,9 @@ type chatwootWebhookPayload struct {
 // o Chatwoot não manda esse header. Sempre responde 200 (mesmo em no-op) pra
 // não entrar em retry-loop do lado do Chatwoot.
 //
-// ⚠️ Sem segredo compartilhado: qualquer um que souber essa URL pode postar
-// um payload fingindo ser o Chatwoot e mandar mensagem pelo WhatsApp da
-// instância. Recomendado restringir por IP (proxy/firewall) até ter um
-// segredo/HMAC validado aqui.
+// A rota exige ?token=<CHATWOOT_WEBHOOK_SECRET> quando esse env está definido (ver
+// main.go); SetConfig já grava a URL com o token na inbox. ⚠️ Sem o env, quem
+// souber a URL consegue mandar mensagem pelo WhatsApp da instância.
 // @Summary Recebe webhook do Chatwoot (resposta do agente)
 // @Tags Chatwoot
 // @Accept json
@@ -285,7 +285,12 @@ func (h *chatwootHandler) Webhook(ctx *gin.Context) {
 	if contact.Id != 0 {
 		contactId = fmt.Sprintf("%d", contact.Id)
 	}
+	messageId := ""
+	if payload.Id != 0 {
+		messageId = fmt.Sprintf("%d", payload.Id)
+	}
 	reply := chatwoot_service.AgentReplyStruct{
+		MessageId:         messageId,
 		Content:           payload.Content,
 		SenderName:        payload.Sender.Name,
 		Attachments:       attachments,
@@ -293,10 +298,9 @@ func (h *chatwootHandler) Webhook(ctx *gin.Context) {
 		ContactIdentifier: contact.Identifier,
 		ContactPhone:      contact.PhoneNumber,
 	}
-	if err := h.service.HandleAgentReply(instanceId, conversationId, reply); err != nil {
-		ctx.JSON(http.StatusOK, gin.H{"message": "processed with error", "error": err.Error()})
-		return
-	}
+	// Responde na hora e envia em segundo plano: o Chatwoot espera só 5s e depois
+	// marca a mensagem como falha. Erro de envio volta como status da mensagem.
+	h.service.QueueAgentReply(instanceId, conversationId, reply)
 
-	ctx.JSON(http.StatusOK, gin.H{"message": "ok"})
+	ctx.JSON(http.StatusOK, gin.H{"message": "queued"})
 }

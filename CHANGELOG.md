@@ -1,5 +1,16 @@
 # Evolution GO - Changelog
 
+## v0.20.0
+
+### Chatwoot
+- **Usar uma inbox que já existe**: novo campo `inboxId` em `POST /instance/chatwoot/{instanceId}` (e "Inbox ID" no Manager). A inbox precisa ser do tipo API; id inexistente ou de outro tipo é recusado sem alterar a configuração. Vazio continua criando uma nova.
+- **Histórico numa conversa só**: na primeira mensagem de um contato, continua na conversa mais recente que ele já tem naquela inbox, em vez de abrir outra.
+- **Entregue, lida e falha**: os recibos do WhatsApp atualizam o status da mensagem do agente no Chatwoot. Se o envio não sai, a mensagem aparece como falha, com o motivo. Não vale para grupos.
+- **Todos os anexos são enviados** (antes só o primeiro). Texto junto com áudio sai em mensagem própria, porque áudio não tem legenda no WhatsApp.
+- **Envio em segundo plano**: o webhook responde na hora e as respostas saem em ordem por conversa. O Chatwoot espera só 5 segundos e marcava como falha mensagens que ainda estavam sendo enviadas.
+- **Conversa iniciada pelo agente**: a segunda mensagem falhava com "não tem WhatsApp", porque o contato ficava gravado pelo LID como se fosse telefone. Vínculos já gravados assim também voltam a funcionar.
+- **Webhook com segredo**: com `CHATWOOT_WEBHOOK_SECRET` definido, salvar a configuração grava na inbox o endereço já com `?token=`. Quem definir a variável precisa salvar de novo a configuração do Chatwoot de cada instância.
+
 ## v0.19.2
 
 - **Pausa da resposta automática com LID**: o envio por `/send/*` costuma voltar com o chat em `@lid`, e a pausa ficava gravada só pelo LID. Agora pausa, consulta e `/resume` usam as duas formas do contato (telefone e LID, pelo mapa do whatsmeow), então `resume` pelo número tira também a pausa gravada pelo LID.
