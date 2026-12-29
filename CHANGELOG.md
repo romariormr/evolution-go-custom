@@ -1,3 +1,8 @@
+## v0.20.5
+
+### Chatwoot
+- **Edição de mensagem no formato novo do WhatsApp**: o texto editado chega cifrado e era ignorado. Agora é aberto e aparece no Chatwoot, no webhook e no histórico como uma edição comum. Se não for possível abrir, a conversa mostra um aviso.
+
 # Evolution GO - Changelog
 
 ## v0.20.4

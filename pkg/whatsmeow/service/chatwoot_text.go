@@ -9,6 +9,7 @@ import (
 )
 
 const mediaUnavailableNotice = "[Arquivo não pôde ser baixado; veja no celular]"
+const unreadableEditNotice = "[Uma mensagem foi editada; veja o novo texto no celular]"
 
 // chatwootText devolve o que uma mensagem sem mídia mostra no Chatwoot. Vazio para o
 // que não é conteúdo (reação, recibo, exclusão) ou é entregue como anexo.
@@ -19,6 +20,9 @@ func chatwootText(msg *waE2E.Message) string {
 			return "[editada] " + text
 		}
 		return ""
+	}
+	if isEncryptedEdit(msg) { // só chega cifrada aqui quando não foi possível abrir
+		return unreadableEditNotice
 	}
 	return firstFilled(
 		msg.GetConversation(),

@@ -1284,6 +1284,13 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
 		doWebhook = true
 		postMap["event"] = "Message"
 		unwrapAudioSticker(evt)
+		if isEncryptedEdit(evt.Message) {
+			if err := decryptEdit(mycli.WAClient, evt); err != nil {
+				mycli.loggerWrapper.GetLogger(mycli.userID).LogWarn("[%s] Failed to decrypt message edit %s: %v", mycli.userID, evt.Info.ID, err)
+			} else {
+				mycli.loggerWrapper.GetLogger(mycli.userID).LogInfo("[%s] Message edit decrypted - ID: %s", mycli.userID, evt.Info.ID)
+			}
+		}
 		var historyMediaURL, historyMediaMime string
 		// Keep a canonical per-chat activity index. Group metadata does not carry
 		// the last message timestamp, so this event is the authoritative source.
