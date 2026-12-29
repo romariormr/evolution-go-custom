@@ -61,8 +61,9 @@ type ChatwootService interface {
 	// gerado, não pode travar nem logar como erro o caso comum de "não configurado".
 	NotifyQrCode(instanceId string, qrPNG []byte, code string) error
 
-	// NotifyConnected posta um aviso de conexão bem-sucedida na mesma conversa de
-	// status. Mesmo no-op silencioso de NotifyQrCode quando não configurado.
+	// NotifyConnected avisa na conversa de status que o QR code postado ali foi lido.
+	// Reconexão comum (queda de rede, reinício) não posta nada nem cria conversa: a
+	// inbox é a fila de atendimento da equipe.
 	NotifyConnected(instanceId string) error
 
 	// ConversationHasAgent diz se a conversa desse JID no Chatwoot está aberta e
@@ -188,6 +189,11 @@ type AgentReplyAttachment struct {
 // dentro do Chatwoot — não é um contato real do WhatsApp.
 const statusContactName = "Gerador de QR"
 
+const (
+	qrCodeCaption    = "Para conectar o WhatsApp, leia este QR code no celular: Aparelhos conectados > Conectar aparelho. Ele vale por poucos segundos; use sempre o mais recente."
+	connectedMessage = "✅ WhatsApp conectado."
+)
+
 // statusContactPhone precisa ser único por CONTA no Chatwoot (ele rejeita
 // phone_number duplicado) e válido em E.164 (rejeita "+00073", por exemplo,
 // com "Phone number should be in e164 format") — se duas instâncias
@@ -265,6 +271,9 @@ type chatwootService struct {
 
 	// seen descarta a segunda entrega da mesma mensagem do WhatsApp.
 	seen onceInbox
+
+	// qrPosted marca as instâncias com QR code postado no Chatwoot e ainda não lido.
+	qrPosted sync.Map
 }
 
 func NewChatwootService(repo chatwoot_repository.ChatwootRepository, contactMapRepo chatwoot_repository.ChatwootContactMapRepository, messageMapRepo chatwoot_repository.ChatwootMessageMapRepository, instanceRepo instance_repository.InstanceRepository, serverURL, webhookSecret string) ChatwootService {
@@ -495,19 +504,19 @@ func (s *chatwootService) NotifyQrCode(instanceId string, qrPNG []byte, code str
 		return nil
 	}
 
+	// Antes do envio: o QR code também aparece no manager e pode ser lido enquanto a
+	// imagem ainda sobe para o Chatwoot.
+	s.qrPosted.Store(instanceId, true)
+
 	conversationId, err := s.ensureStatusConversation(cfg)
 	if err != nil {
 		logger.LogWarn("[%s] chatwoot: %v", instanceId, err)
 		return err
 	}
 
-	if err := s.client.SendMediaMessage(cfg.Url, cfg.AccountId, cfg.Token, conversationId, qrPNG, "qrcode.png", "image/png", "qrgeneratedsuccesfully", "outgoing", ""); err != nil {
+	if err := s.client.SendMediaMessage(cfg.Url, cfg.AccountId, cfg.Token, conversationId, qrPNG, "qrcode.png", "image/png", qrCodeCaption, "outgoing", ""); err != nil {
 		logger.LogWarn("[%s] chatwoot: falha ao enviar QR code: %v", instanceId, err)
 		return err
-	}
-
-	if err := s.client.SendTextMessage(cfg.Url, cfg.AccountId, cfg.Token, conversationId, "scanqr", "outgoing", ""); err != nil {
-		logger.LogWarn("[%s] chatwoot: falha ao enviar aviso 'scanqr': %v", instanceId, err)
 	}
 
 	logger.LogInfo("[%s] chatwoot: QR code postado na conversa de status (conversation=%s)", instanceId, conversationId)
@@ -515,18 +524,16 @@ func (s *chatwootService) NotifyQrCode(instanceId string, qrPNG []byte, code str
 }
 
 func (s *chatwootService) NotifyConnected(instanceId string) error {
-	cfg, err := s.repo.GetByInstanceId(instanceId)
-	if err != nil || !cfg.Enabled || cfg.InboxId == "" {
+	if _, ok := s.qrPosted.LoadAndDelete(instanceId); !ok {
 		return nil
 	}
-
-	conversationId, err := s.ensureStatusConversation(cfg)
-	if err != nil {
-		logger.LogWarn("[%s] chatwoot: %v", instanceId, err)
-		return err
+	cfg, err := s.repo.GetByInstanceId(instanceId)
+	if err != nil || !cfg.Enabled || cfg.InboxId == "" || cfg.QrConversationId == "" {
+		return nil
 	}
+	conversationId := cfg.QrConversationId
 
-	if err := s.client.SendTextMessage(cfg.Url, cfg.AccountId, cfg.Token, conversationId, "cw.inbox.connected", "outgoing", ""); err != nil {
+	if err := s.client.SendTextMessage(cfg.Url, cfg.AccountId, cfg.Token, conversationId, connectedMessage, "outgoing", ""); err != nil {
 		logger.LogWarn("[%s] chatwoot: falha ao enviar aviso de conexão: %v", instanceId, err)
 		return err
 	}
@@ -722,6 +729,14 @@ func (s *chatwootService) sendMediaHealing(cfg *chatwoot_model.ChatwootConfig, j
 	return s.client.SendMediaMessage(cfg.Url, cfg.AccountId, cfg.Token, conversationId, data, filename, mimeType, caption, messageType, sourceId)
 }
 
+// waSourceID identifica no Chatwoot a mensagem do WhatsApp que deu origem ao registro.
+func waSourceID(waMsgID string) string {
+	if waMsgID == "" {
+		return ""
+	}
+	return "WAID:" + waMsgID
+}
+
 func (s *chatwootService) NotifyIncomingMessage(instanceId, jid, senderName, text, groupName, waMsgID string) error {
 	cfg, err := s.repo.GetByInstanceId(instanceId)
 	if err != nil || !cfg.Enabled || cfg.InboxId == "" {
@@ -745,7 +760,7 @@ func (s *chatwootService) NotifyIncomingMessage(instanceId, jid, senderName, tex
 	}
 
 	if err := s.seen.do(instanceId, waMsgID, func() error {
-		return s.sendTextHealing(cfg, jid, senderName, groupName, content, "incoming", "")
+		return s.sendTextHealing(cfg, jid, senderName, groupName, content, "incoming", waSourceID(waMsgID))
 	}); err != nil {
 		logger.LogWarn("[%s] chatwoot: falha ao enviar mensagem de %s: %v", instanceId, jid, err)
 		return err
@@ -778,7 +793,7 @@ func (s *chatwootService) NotifyIncomingMedia(instanceId, jid, senderName string
 	// mimeType real (ex.: "audio/ogg") precisa ir no upload — sem ele o Chatwoot
 	// classifica o anexo como "file" genérico em vez de audio/image/video.
 	if err := s.seen.do(instanceId, waMsgID, func() error {
-		return s.sendMediaHealing(cfg, jid, senderName, groupName, data, filename, mimeType, mediaCaption, "incoming", "")
+		return s.sendMediaHealing(cfg, jid, senderName, groupName, data, filename, mimeType, mediaCaption, "incoming", waSourceID(waMsgID))
 	}); err != nil {
 		logger.LogWarn("[%s] chatwoot: falha ao enviar mídia (%s) de %s: %v", instanceId, mimeType, jid, err)
 		return err
@@ -857,7 +872,7 @@ func (s *chatwootService) NotifyOutgoingMessage(instanceId, jid, contactName, te
 	}
 
 	if err := s.mirrorOutgoing(instanceId, waMsgID, func() error {
-		return s.sendTextHealing(cfg, jid, contactName, groupName, text, "outgoing", "WAID:"+waMsgID)
+		return s.sendTextHealing(cfg, jid, contactName, groupName, text, "outgoing", waSourceID(waMsgID))
 	}); err != nil {
 		logger.LogWarn("[%s] chatwoot: falha ao espelhar mensagem enviada para %s: %v", instanceId, jid, err)
 		return err
@@ -876,7 +891,7 @@ func (s *chatwootService) NotifyOutgoingMedia(instanceId, jid, contactName strin
 	}
 
 	if err := s.mirrorOutgoing(instanceId, waMsgID, func() error {
-		return s.sendMediaHealing(cfg, jid, contactName, groupName, data, filename, mimeType, caption, "outgoing", "WAID:"+waMsgID)
+		return s.sendMediaHealing(cfg, jid, contactName, groupName, data, filename, mimeType, caption, "outgoing", waSourceID(waMsgID))
 	}); err != nil {
 		logger.LogWarn("[%s] chatwoot: falha ao espelhar mídia enviada para %s: %v", instanceId, jid, err)
 		return err
