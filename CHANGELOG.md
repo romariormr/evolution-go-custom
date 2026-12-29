@@ -1,5 +1,16 @@
 # Evolution GO - Changelog
 
+## v0.20.4
+
+### Chatwoot
+- **Reconexão não abre mais conversa**: a cada queda de rede ou reinício, a inbox recebia uma conversa "Gerador de QR" com o texto `cw.inbox.connected`. Agora o aviso de conectado só sai depois que um QR code postado no Chatwoot é lido.
+- Os avisos da conversa de status saem em português, no lugar dos códigos `qrgeneratedsuccesfully`, `scanqr` e `cw.inbox.connected`, e cada QR code gera uma mensagem em vez de duas.
+- **Vídeo redondo, localização e contato** enviados pelo cliente agora aparecem na conversa. A localização vem com link do mapa e o contato com os telefones.
+- **Mensagem editada** entra na conversa como `[editada] <novo texto>`.
+- Quando o arquivo recebido não pode ser baixado, a conversa mostra a legenda e um aviso, em vez de nada.
+- O envio de anexos ao Chatwoot espera até 2 minutos (antes 15 s), o que evita arquivos grandes repetidos.
+- Mensagens recebidas também gravam `source_id` `WAID:<id>`, como as enviadas.
+
 ## v0.20.3
 
 ### Chatwoot

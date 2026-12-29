@@ -1563,6 +1563,7 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
 			dataMap["isQuoted"] = true
 		}
 
+		mediaNotice := "" // aviso ao Chatwoot quando o arquivo não pôde ser baixado
 		if mycli.config.WebhookFiles {
 			isMedia := false
 
@@ -1570,6 +1571,9 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
 			audio := evt.Message.GetAudioMessage()
 			document := evt.Message.GetDocumentMessage()
 			video := evt.Message.GetVideoMessage()
+			if video == nil {
+				video = evt.Message.GetPtvMessage() // vídeo redondo: mesmo conteúdo, outro campo
+			}
 			sticker := evt.Message.GetStickerMessage()
 
 			// Check for associated child messages (like media in replies)
@@ -1734,6 +1738,11 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
 
 					// Don't return here - continue processing the message without media
 					mycli.loggerWrapper.GetLogger(mycli.userID).LogWarn("[%s] Continuing message processing without media download - ID: %s", mycli.userID, evt.Info.ID)
+
+					// Sem o arquivo, a equipe ainda precisa saber que o contato escreveu.
+					if !evt.Info.IsFromMe {
+						mediaNotice = joinFilled(mediaCaption(evt.Message), mediaUnavailableNotice)
+					}
 				} else {
 					actualSize := len(data)
 					mycli.loggerWrapper.GetLogger(mycli.userID).LogInfo("[%s] Media download successful - ID: %s, Expected: %d bytes, Actual: %d bytes, Duration: %v", mycli.userID, evt.Info.ID, mediaSize, actualSize, downloadDuration)
@@ -1984,14 +1993,7 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
 		}
 
 		if mycli.chatwootService != nil {
-			text := evt.Message.GetConversation()
-			if text == "" {
-				text = evt.Message.GetExtendedTextMessage().GetText()
-			}
-			if text == "" {
-				text = interactiveReplyText(evt.Message)
-			}
-			if text != "" {
+			if text := firstFilled(chatwootText(evt.Message), mediaNotice); text != "" {
 				jid := evt.Info.Chat.String()
 				pushName := evt.Info.PushName
 				isGrp := evt.Info.IsGroup

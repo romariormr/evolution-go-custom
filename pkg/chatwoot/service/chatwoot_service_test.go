@@ -381,6 +381,9 @@ func TestIncomingMessageReusesConversationOfTheInbox(t *testing.T) {
 			if got := all[len(all)-1].path; got != c.wantPath {
 				t.Fatalf("mensagem foi para %s", got)
 			}
+			if got := all[len(all)-1].body["source_id"]; got != "WAID:WA1" {
+				t.Fatalf("source_id = %v", got)
+			}
 		})
 	}
 }
@@ -547,6 +550,90 @@ func TestOnceInboxRetriesAfterFailureAndExpires(t *testing.T) {
 	if _, still := o.items["i1|A"]; still {
 		t.Fatal("registro vencido não foi apagado")
 	}
+}
+
+// O aviso de conexão responde a um QR code lido; reconectar não pode mexer na fila.
+func TestConnectionNoticeOnlyAfterQrCode(t *testing.T) {
+	setup := func(t *testing.T, qrConversation string) (*chatwootService, *fakeConfigRepo, func() []call) {
+		s, repo, _, calls, url := newTestService(t, map[string]string{
+			"POST /contacts":                 `{"payload":{"contact":{"id":5},"contact_inbox":{"source_id":"src"}}}`,
+			"POST /conversations":            `{"id":9}`,
+			"POST /conversations/9/messages": "{}",
+		})
+		repo.cfg = savedConfig(url, "42")
+		repo.cfg.QrConversationId = qrConversation
+		return s, repo, calls
+	}
+
+	for name, conversation := range map[string]string{"sem conversa de status": "", "com conversa de status": "9"} {
+		t.Run("reconexão "+name, func(t *testing.T) {
+			s, _, calls := setup(t, conversation)
+			if err := s.NotifyConnected("i1"); err != nil {
+				t.Fatal(err)
+			}
+			if n := len(calls()); n != 0 {
+				t.Fatalf("reconexão fez %d chamadas ao Chatwoot", n)
+			}
+		})
+	}
+
+	t.Run("QR code lido avisa uma vez", func(t *testing.T) {
+		s, repo, calls := setup(t, "")
+		if err := s.NotifyQrCode("i1", []byte("png"), "code"); err != nil {
+			t.Fatal(err)
+		}
+		if repo.cfg.QrConversationId != "9" {
+			t.Fatalf("conversa de status = %q", repo.cfg.QrConversationId)
+		}
+		before := len(calls())
+		_ = s.NotifyConnected("outra")
+		_ = s.NotifyConnected("i1")
+		_ = s.NotifyConnected("i1")
+		after := calls()[before:]
+		if len(after) != 1 || after[0].path != "/conversations/9/messages" || after[0].body["content"] != connectedMessage {
+			t.Fatalf("avisos = %+v", after)
+		}
+	})
+
+	t.Run("QR code lido enquanto a imagem ainda sobe", func(t *testing.T) {
+		s, repo, calls := setup(t, "9")
+		uploading, release := make(chan struct{}), make(chan struct{})
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+				close(uploading)
+				<-release
+			}
+			_, _ = io.WriteString(w, "{}")
+		}))
+		defer proxy.Close()
+		direct := repo.cfg.Url
+		repo.cfg.Url = proxy.URL
+		done := make(chan error, 1)
+		go func() { done <- s.NotifyQrCode("i1", []byte("png"), "code") }()
+		<-uploading
+		repo.cfg.Url = direct
+		_ = s.NotifyConnected("i1")
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if all := calls(); len(all) != 1 || all[0].body["content"] != connectedMessage {
+			t.Fatalf("avisos = %+v", all)
+		}
+	})
+
+	t.Run("inbox trocada depois do QR code não cria conversa", func(t *testing.T) {
+		s, repo, calls := setup(t, "")
+		if err := s.NotifyQrCode("i1", []byte("png"), "code"); err != nil {
+			t.Fatal(err)
+		}
+		repo.cfg.QrConversationId = ""
+		before := len(calls())
+		_ = s.NotifyConnected("i1")
+		if n := len(calls()) - before; n != 0 {
+			t.Fatalf("fez %d chamadas", n)
+		}
+	})
 }
 
 func TestJidFromMapping(t *testing.T) {

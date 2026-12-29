@@ -24,10 +24,16 @@ var ErrNotFound = errors.New("chatwoot: recurso não encontrado")
 // Não confundir com o webhook do Chatwoot (esse é recebido, não chamado por aqui).
 type Client struct {
 	httpClient *http.Client
+	// Anexo grande demora mais que uma chamada comum. Desistir cedo repete o envio de
+	// algo que o Chatwoot já estava gravando, e a mensagem aparece duplicada.
+	uploadClient *http.Client
 }
 
 func NewClient() *Client {
-	return &Client{httpClient: &http.Client{Timeout: 15 * time.Second}}
+	return &Client{
+		httpClient:   &http.Client{Timeout: 15 * time.Second},
+		uploadClient: &http.Client{Timeout: 2 * time.Minute},
+	}
 }
 
 // CreateInbox cria uma inbox do tipo "API Channel" na conta informada, usada pra
@@ -559,7 +565,7 @@ func (c *Client) SendMediaMessage(baseURL, accountId, token, conversationId stri
 			return err
 		}
 
-		resp, err := c.httpClient.Do(req)
+		resp, err := c.uploadClient.Do(req)
 		if err != nil {
 			lastErr = err
 			continue
